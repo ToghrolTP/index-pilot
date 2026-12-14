@@ -2,6 +2,7 @@ pub mod ai;
 pub mod db;
 pub mod error;
 pub mod models;
+pub mod report;
 pub mod validator;
 
 use error::CoreError;
