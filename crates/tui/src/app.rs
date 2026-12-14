@@ -374,6 +374,9 @@ impl<'a> App<'a> {
     }
 
     fn load_selected_preset(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
         if let Some(idx) = self.preset_state.selected()
             && let Some(preset) = self.presets.get(idx)
         {
@@ -675,6 +678,44 @@ mod tests {
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Char('k')));
         assert_eq!(app.ai_scroll, 1);
+    }
+
+    #[test]
+    fn pressing_enter_on_presets_while_busy_should_not_overwrite_editor_or_clear_results() {
+        use index_pilot_core::models::SpeedupSummary;
+
+        let (cmd_tx, _cmd_rx) = unbounded_channel();
+        let (_evt_tx, evt_rx) = unbounded_channel();
+        let mut app = App::new(cmd_tx, evt_rx);
+
+        let initial_sql = app.current_sql();
+        app.focus = FocusPane::Presets;
+        app.preset_state.select(Some(1));
+        app.analysis = Some(sample_analysis(true));
+        app.benchmark = Some(BenchmarkReport {
+            query: initial_sql.clone(),
+            applied_indexes: vec![],
+            before: sample_plan(100.0),
+            after: sample_plan(5.0),
+            speedup: SpeedupSummary {
+                execution_time_speedup: 20.0,
+                execution_time_reduction_pct: 95.0,
+                cost_reduction_pct: 90.0,
+                shared_read_reduction_pct: 80.0,
+            },
+            optimized_query: None,
+            after_optimized: None,
+            optimized_speedup: None,
+        });
+        app.ai_scroll = 3;
+        app.busy = Some("Applying idx_opt_* indexes & benchmarking...".to_string());
+
+        app.handle_key(key(KeyCode::Enter));
+
+        assert_eq!(app.current_sql(), initial_sql);
+        assert!(app.analysis.is_some());
+        assert!(app.benchmark.is_some());
+        assert_eq!(app.ai_scroll, 3);
     }
 
     #[test]

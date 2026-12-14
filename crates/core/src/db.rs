@@ -93,6 +93,14 @@ fn consume_escape_string(
     ))
 }
 
+fn is_pg_dollar_tag_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_' || !ch.is_ascii()
+}
+
+fn is_pg_dollar_tag_cont(ch: char) -> bool {
+    is_pg_dollar_tag_start(ch) || ch.is_ascii_digit()
+}
+
 fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
     if chars.get(start) != Some(&'$') {
         return None;
@@ -101,7 +109,7 @@ fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
     if next == '$' {
         return Some(start + 2);
     }
-    if !(next.is_ascii_alphabetic() || next == '_') {
+    if !is_pg_dollar_tag_start(next) {
         return None;
     }
     let mut j = start + 2;
@@ -110,12 +118,50 @@ fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
         if ch == '$' {
             return Some(j + 1);
         }
-        if !(ch.is_ascii_alphanumeric() || ch == '_') {
+        if !is_pg_dollar_tag_cont(ch) {
             return None;
         }
         j += 1;
     }
     None
+}
+
+fn is_pg_digits(s: &str, radix: u32) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.first() == Some(&b'_') || bytes.last() == Some(&b'_') {
+        return false;
+    }
+    let mut prev_underscore = false;
+    for &b in bytes {
+        if b == b'_' {
+            if prev_underscore {
+                return false;
+            }
+            prev_underscore = true;
+        } else {
+            if !(b as char).is_digit(radix) {
+                return false;
+            }
+            prev_underscore = false;
+        }
+    }
+    true
+}
+
+fn is_pg_numeric_token(word: &str) -> bool {
+    if let Some(rest) = word.strip_prefix("0X") {
+        return is_pg_digits(rest, 16);
+    }
+    if let Some(rest) = word.strip_prefix("0O") {
+        return is_pg_digits(rest, 8);
+    }
+    if let Some(rest) = word.strip_prefix("0B") {
+        return is_pg_digits(rest, 2);
+    }
+    if let Some((mantissa, exp)) = word.split_once('E') {
+        return is_pg_digits(mantissa, 10) && is_pg_digits(exp, 10);
+    }
+    is_pg_digits(word, 10)
 }
 
 fn consume_dollar_quoted(
@@ -208,19 +254,21 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
 
         // PostgreSQL escape string literal: `E'...'` / `e'...'`
         if (ch == 'E' || ch == 'e')
-            && current_word.is_empty()
+            && (current_word.is_empty() || is_pg_numeric_token(&current_word))
             && i + 1 < chars.len()
             && chars[i + 1] == '\''
         {
+            flush_word(&mut current_word, &mut words);
             i = consume_escape_string(&chars, i, &mut normalized)?;
             continue;
         }
 
         // PostgreSQL dollar-quoted string literal: `$tag$...$tag$`
         if ch == '$'
-            && current_word.is_empty()
+            && (current_word.is_empty() || is_pg_numeric_token(&current_word))
             && let Some(tag_end) = parse_dollar_delimiter_end(&chars, i)
         {
+            flush_word(&mut current_word, &mut words);
             i = consume_dollar_quoted(&chars, i, tag_end, &mut normalized)?;
             continue;
         }
@@ -865,6 +913,12 @@ mod tests {
             "SELECT e'\\\\'; DROP TABLE orders; --",
             "SELECT $$'$$; DROP TABLE orders; -- '",
             "SELECT $tag$'drop'$tag$; DROP TABLE orders; --",
+            "SELECT $é$';$é$; DROP TABLE orders; --'",
+            "SELECT 1$x$';$x$; DROP TABLE orders; --'",
+            "SELECT 1_000$x$';$x$; DROP TABLE orders; --'",
+            "SELECT 1e5$x$';$x$; DROP TABLE orders; --'",
+            "SELECT 0x1a$x$';$x$; DROP TABLE orders; --'",
+            "SELECT 1E'\\''; DROP TABLE orders; --'",
             "SELECT /* /* */ ' */ 1 INTO temp_orders -- '",
             "SELECT /* /* */ 1",
             "SELECT $$unterminated",
@@ -885,8 +939,11 @@ mod tests {
             r#"SELECT e'back\\slash' AS msg"#,
             "SELECT $$hello;world; DROP TABLE orders$$ AS msg",
             "SELECT $tag$semi;colon$tag$ AS msg",
+            "SELECT $é$hello;world$é$ AS msg",
+            "SELECT 1$x$hello;world$x$ AS msg",
             "SELECT /* outer /* inner */ still comment */ 1 AS n; -- trailing comment",
             "SELECT $1 FROM orders WHERE status = 'paid'",
+            "SELECT col$1, col$x$ FROM orders WHERE status = 'paid'",
         ];
         for safe in safe_cases {
             let sanitized =

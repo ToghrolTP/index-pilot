@@ -82,6 +82,21 @@ fn render_presets(frame: &mut Frame<'_>, app: &mut App<'_>, area: Rect) {
     frame.render_stateful_widget(list, area, &mut app.preset_state);
 }
 
+fn format_compact_rows(rows: i64) -> String {
+    let n = rows.max(0);
+    if n >= 1_000_000 {
+        if n % 1_000_000 == 0 {
+            format!("~{}M", n / 1_000_000)
+        } else {
+            format!("~{:.1}M", n as f64 / 1_000_000.0)
+        }
+    } else if n >= 1_000 {
+        format!("~{}k", n / 1_000)
+    } else {
+        format!("~{n}")
+    }
+}
+
 fn render_tables(frame: &mut Frame<'_>, app: &mut App<'_>, area: Rect) {
     let focused = app.focus == FocusPane::Tables;
     let items: Vec<ListItem<'_>> = if app.schema.tables.is_empty() {
@@ -97,26 +112,34 @@ fn render_tables(frame: &mut Frame<'_>, app: &mut App<'_>, area: Rect) {
                 let opt_count = t.indexes.iter().filter(|i| i.is_optimizer_managed).count();
                 let mut spans = vec![
                     Span::styled(
-                        format!("{:<14}", t.name),
+                        t.name.as_str(),
                         Style::default()
                             .fg(theme::BLUE)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!(" ~{:>7} rows ", t.estimated_rows), theme::muted()),
                     Span::styled(
-                        format!("[{} idx", t.indexes.len()),
-                        Style::default().fg(theme::FG4),
+                        format!(" {} ", format_compact_rows(t.estimated_rows)),
+                        theme::muted(),
                     ),
                 ];
                 if opt_count > 0 {
+                    spans.push(Span::styled(
+                        format!("[{}", t.indexes.len()),
+                        Style::default().fg(theme::FG4),
+                    ));
                     spans.push(Span::styled(
                         format!(" +{opt_count} opt"),
                         Style::default()
                             .fg(theme::GREEN)
                             .add_modifier(Modifier::BOLD),
                     ));
+                    spans.push(Span::styled("]", Style::default().fg(theme::FG4)));
+                } else {
+                    spans.push(Span::styled(
+                        format!("[{} idx]", t.indexes.len()),
+                        Style::default().fg(theme::FG4),
+                    ));
                 }
-                spans.push(Span::styled("]", Style::default().fg(theme::FG4)));
                 ListItem::new(Line::from(spans))
             })
             .collect()
@@ -705,6 +728,58 @@ mod tests {
             optimized_speedup: None,
         });
 
+        app.schema = SchemaContext {
+            tables: vec![
+                TableSchema {
+                    name: "orders".to_string(),
+                    estimated_rows: 80_000,
+                    columns: vec![],
+                    indexes: vec![IndexInfo {
+                        table_name: "orders".to_string(),
+                        index_name: "idx_opt_orders_status".to_string(),
+                        definition: "CREATE INDEX ...".to_string(),
+                        is_optimizer_managed: true,
+                    }],
+                },
+                TableSchema {
+                    name: "order_items".to_string(),
+                    estimated_rows: 120_000,
+                    columns: vec![],
+                    indexes: vec![
+                        IndexInfo {
+                            table_name: "order_items".to_string(),
+                            index_name: "order_items_pkey".to_string(),
+                            definition: "CREATE UNIQUE INDEX ...".to_string(),
+                            is_optimizer_managed: false,
+                        },
+                        IndexInfo {
+                            table_name: "order_items".to_string(),
+                            index_name: "idx_opt_order_items_order_id".to_string(),
+                            definition: "CREATE INDEX ...".to_string(),
+                            is_optimizer_managed: true,
+                        },
+                        IndexInfo {
+                            table_name: "order_items".to_string(),
+                            index_name: "idx_opt_order_items_product_id".to_string(),
+                            definition: "CREATE INDEX ...".to_string(),
+                            is_optimizer_managed: true,
+                        },
+                    ],
+                },
+                TableSchema {
+                    name: "products".to_string(),
+                    estimated_rows: 5_000,
+                    columns: vec![],
+                    indexes: vec![IndexInfo {
+                        table_name: "products".to_string(),
+                        index_name: "products_pkey".to_string(),
+                        definition: "CREATE UNIQUE INDEX ...".to_string(),
+                        is_optimizer_managed: false,
+                    }],
+                },
+            ],
+        };
+
         let backend = TestBackend::new(140, 42);
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal.draw(|f| render(f, &mut app)).expect("draw main");
@@ -714,11 +789,25 @@ mod tests {
         assert!(screen.contains("AI Analysis"));
         assert!(screen.contains("Before vs. After"));
         assert!(screen.contains("Speedup: 40.00x"));
+        assert!(screen.contains("orders ~80k [1 +1 opt]"));
+        assert!(screen.contains("order_items ~120k [3 +2 opt]"));
+        assert!(screen.contains("products ~5k [1 idx]"));
+        assert!(screen.contains("+1 opt"));
 
         app.mode = InputMode::ExportPrompt;
         terminal.draw(|f| render(f, &mut app)).expect("draw modal");
         let modal_screen = buffer_text(&terminal);
         assert!(modal_screen.contains("Export Markdown Report"));
+
+        let narrow_backend = TestBackend::new(120, 42);
+        let mut narrow_terminal = Terminal::new(narrow_backend).expect("narrow terminal");
+        app.mode = InputMode::Normal;
+        narrow_terminal
+            .draw(|f| render(f, &mut app))
+            .expect("draw narrow");
+        let narrow_screen = buffer_text(&narrow_terminal);
+        assert!(narrow_screen.contains("orders ~80k [1 +1 opt]"));
+        assert!(narrow_screen.contains("order_items ~120k [3 +2 opt]"));
     }
 
     #[test]
@@ -823,5 +912,19 @@ mod tests {
         assert!(populated.contains("+1 opt"));
         assert!(populated.contains("Rewritten SQL:"));
         assert!(populated.contains("OptSQL"));
+    }
+
+    #[test]
+    fn format_compact_rows_should_format_small_thousands_and_millions_compactly() {
+        assert_eq!(format_compact_rows(-1), "~0");
+        assert_eq!(format_compact_rows(0), "~0");
+        assert_eq!(format_compact_rows(42), "~42");
+        assert_eq!(format_compact_rows(999), "~999");
+        assert_eq!(format_compact_rows(5_000), "~5k");
+        assert_eq!(format_compact_rows(25_000), "~25k");
+        assert_eq!(format_compact_rows(80_000), "~80k");
+        assert_eq!(format_compact_rows(120_000), "~120k");
+        assert_eq!(format_compact_rows(1_000_000), "~1M");
+        assert_eq!(format_compact_rows(1_500_000), "~1.5M");
     }
 }

@@ -22,7 +22,23 @@ use crate::worker::spawn_worker;
 
 fn restore_terminal() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+}
+
+struct TerminalGuard {
+    restore: fn(),
+}
+
+impl TerminalGuard {
+    fn new(restore: fn()) -> Self {
+        Self { restore }
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        (self.restore)();
+    }
 }
 
 #[tokio::main]
@@ -37,6 +53,7 @@ async fn main() -> Result<()> {
     }));
 
     enable_raw_mode()?;
+    let _terminal_guard = TerminalGuard::new(restore_terminal);
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
@@ -51,9 +68,8 @@ async fn main() -> Result<()> {
 
     let run_result = run_event_loop(&mut terminal, &mut app).await;
 
-    restore_terminal();
-    terminal.show_cursor()?;
     worker_handle.abort();
+    drop(_terminal_guard);
 
     run_result
 }
@@ -74,4 +90,33 @@ async fn run_event_loop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RESTORE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn record_restore() {
+        RESTORE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn terminal_guard_should_restore_on_early_error_and_scope_exit() {
+        RESTORE_CALLS.store(0, Ordering::SeqCst);
+
+        let startup_failure = || -> Result<()> {
+            let _guard = TerminalGuard::new(record_restore);
+            anyhow::bail!("simulated alternate screen failure");
+        };
+        assert!(startup_failure().is_err());
+        assert_eq!(RESTORE_CALLS.load(Ordering::SeqCst), 1);
+
+        {
+            let _guard = TerminalGuard::new(record_restore);
+        }
+        assert_eq!(RESTORE_CALLS.load(Ordering::SeqCst), 2);
+    }
 }
