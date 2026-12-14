@@ -1,0 +1,853 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use chrono::{Duration as ChronoDuration, Utc};
+use fake::Fake;
+use fake::faker::company::en::Buzzword;
+use fake::faker::name::en::Name;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use serde_json::Value;
+use sqlx::postgres::{PgPoolCopyExt, PgPoolOptions};
+use sqlx::{PgPool, Row};
+
+use crate::error::CoreError;
+use crate::models::{ColumnInfo, IndexInfo, PlanMetrics, SchemaContext, SeedStats, TableSchema};
+
+const FORBIDDEN_KEYWORDS: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE", "CREATE", "GRANT", "REVOKE", "COPY",
+    "CALL", "DO", "VACUUM", "MERGE", "LOCK", "SET", "REINDEX", "CLUSTER", "REFRESH", "INTO",
+];
+
+/// PostgreSQL database client encapsulating introspection, read-only EXPLAIN, DDL, and seeding.
+#[derive(Debug, Clone)]
+pub struct DbClient {
+    pool: PgPool,
+}
+
+/// Strip SQL `--` line comments and `/* ... */` block comments outside single/double quotes.
+fn strip_sql_comments(sql: &str) -> Result<String, CoreError> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            out.push(ch);
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            out.push(ch);
+            if ch == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '\'' {
+            in_single = true;
+            out.push(ch);
+            i += 1;
+        } else if ch == '"' {
+            in_double = true;
+            out.push(ch);
+            i += 1;
+        } else if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            out.push(' ');
+        } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < chars.len() {
+                if chars[i] == '*' && chars[i + 1] == '/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(CoreError::UnsafeQuery(
+                    "unterminated block comment".to_string(),
+                ));
+            }
+            out.push(' ');
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+
+    if in_single || in_double {
+        return Err(CoreError::UnsafeQuery(
+            "unterminated quoted literal".to_string(),
+        ));
+    }
+
+    Ok(out)
+}
+
+/// Extract bare SQL word tokens and detect embedded semicolons outside quotes.
+fn tokenize_unquoted_words(sql: &str) -> Result<Vec<String>, CoreError> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                in_single = true;
+            }
+            '"' => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                in_double = true;
+            }
+            ';' => {
+                return Err(CoreError::UnsafeQuery(
+                    "multiple SQL statements are not allowed".to_string(),
+                ));
+            }
+            c if c.is_ascii_alphanumeric() || c == '_' => {
+                current.push(c.to_ascii_uppercase());
+            }
+            _ => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if !current.is_empty() {
+        words.push(current);
+    }
+
+    Ok(words)
+}
+
+/// Validate that `sql` is a single read-only SELECT (or WITH ... SELECT) statement.
+/// Returns the normalized SQL with comments stripped and any single trailing semicolon removed.
+pub fn validate_read_only_sql(sql: &str) -> Result<String, CoreError> {
+    let stripped = strip_sql_comments(sql)?;
+    let trimmed = stripped.trim();
+    let without_trailing_semi = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
+
+    if without_trailing_semi.is_empty() {
+        return Err(CoreError::UnsafeQuery("empty SQL query".to_string()));
+    }
+
+    let words = tokenize_unquoted_words(without_trailing_semi)?;
+    let Some(first) = words.first() else {
+        return Err(CoreError::UnsafeQuery("empty SQL query".to_string()));
+    };
+
+    if first != "SELECT" && first != "WITH" {
+        return Err(CoreError::UnsafeQuery(format!(
+            "only SELECT / WITH read-only queries are permitted (got '{first}')"
+        )));
+    }
+
+    if !words.iter().any(|w| w == "SELECT") {
+        return Err(CoreError::UnsafeQuery(
+            "CTE query must contain a SELECT statement".to_string(),
+        ));
+    }
+
+    for word in &words {
+        if FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
+            return Err(CoreError::UnsafeQuery(format!(
+                "forbidden keyword '{word}' in read-only analyzer"
+            )));
+        }
+    }
+
+    Ok(without_trailing_semi.to_string())
+}
+
+fn collect_scan_types(node: &Value, scans: &mut Vec<String>) {
+    if let Some(node_type) = node.get("Node Type").and_then(Value::as_str)
+        && node_type.contains("Scan")
+        && !scans.iter().any(|existing| existing == node_type)
+    {
+        scans.push(node_type.to_string());
+    }
+    if let Some(children) = node.get("Plans").and_then(Value::as_array) {
+        for child in children {
+            collect_scan_types(child, scans);
+        }
+    }
+}
+
+/// Parse the JSON array returned by `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`.
+pub fn parse_explain_json(value: &Value) -> Result<PlanMetrics, CoreError> {
+    let root_entry = value
+        .as_array()
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| {
+            CoreError::QueryExecution("EXPLAIN JSON did not return a top-level array".to_string())
+        })?;
+
+    let plan = root_entry.get("Plan").ok_or_else(|| {
+        CoreError::QueryExecution("EXPLAIN JSON entry missing 'Plan' object".to_string())
+    })?;
+
+    let execution_time_ms = root_entry
+        .get("Execution Time")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let planning_time_ms = root_entry
+        .get("Planning Time")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let total_cost = plan
+        .get("Total Cost")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let startup_cost = plan
+        .get("Startup Cost")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let actual_rows = plan.get("Actual Rows").and_then(Value::as_u64).unwrap_or(0);
+    let shared_hit_blocks = plan
+        .get("Shared Hit Blocks")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let shared_read_blocks = plan
+        .get("Shared Read Blocks")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let mut scan_types = Vec::new();
+    collect_scan_types(plan, &mut scan_types);
+
+    Ok(PlanMetrics {
+        execution_time_ms,
+        planning_time_ms,
+        total_cost,
+        startup_cost,
+        actual_rows,
+        shared_hit_blocks,
+        shared_read_blocks,
+        scan_types,
+        raw_plan: value.clone(),
+    })
+}
+
+/// Escape text for PostgreSQL `COPY ... FROM STDIN` default text format.
+pub fn escape_copy_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn is_valid_pg_ident(ident: &str) -> bool {
+    !ident.is_empty() && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl DbClient {
+    /// Connect to PostgreSQL using `database_url`.
+    pub async fn connect(database_url: &str) -> Result<Self, CoreError> {
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(database_url)
+            .await?;
+        Ok(Self { pool })
+    }
+
+    /// Borrow the underlying `PgPool`.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Verify connectivity with a lightweight `SELECT 1`.
+    pub async fn health_check(&self) -> Result<(), CoreError> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Extract public tables, columns, existing indexes, and estimated row counts.
+    pub async fn extract_schema(&self) -> Result<SchemaContext, CoreError> {
+        let table_rows = sqlx::query(
+            r#"
+            SELECT c.relname AS table_name, GREATEST(c.reltuples::bigint, 0) AS estimated_rows
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind = 'r'
+            ORDER BY c.relname
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tables_map: BTreeMap<String, TableSchema> = BTreeMap::new();
+        for row in table_rows {
+            let name: String = row.try_get("table_name")?;
+            let estimated_rows: i64 = row.try_get("estimated_rows")?;
+            tables_map.insert(
+                name.clone(),
+                TableSchema {
+                    name,
+                    estimated_rows,
+                    columns: Vec::new(),
+                    indexes: Vec::new(),
+                },
+            );
+        }
+
+        let pk_rows = sqlx::query(
+            r#"
+            SELECT tc.table_name, kcu.column_name
+            FROM information_schema.table_constraints tc
+            JOIN information_schema.key_column_usage kcu
+              ON tc.constraint_name = kcu.constraint_name
+             AND tc.table_schema = kcu.table_schema
+            WHERE tc.table_schema = 'public'
+              AND tc.constraint_type = 'PRIMARY KEY'
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut pk_set: BTreeSet<(String, String)> = BTreeSet::new();
+        for row in pk_rows {
+            let table_name: String = row.try_get("table_name")?;
+            let column_name: String = row.try_get("column_name")?;
+            pk_set.insert((table_name, column_name));
+        }
+
+        let col_rows = sqlx::query(
+            r#"
+            SELECT table_name, column_name, data_type, is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+            ORDER BY table_name, ordinal_position
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in col_rows {
+            let table_name: String = row.try_get("table_name")?;
+            let column_name: String = row.try_get("column_name")?;
+            let data_type: String = row.try_get("data_type")?;
+            let is_nullable_str: String = row.try_get("is_nullable")?;
+            if let Some(table) = tables_map.get_mut(&table_name) {
+                let is_primary_key = pk_set.contains(&(table_name.clone(), column_name.clone()));
+                table.columns.push(ColumnInfo {
+                    name: column_name,
+                    data_type,
+                    is_nullable: is_nullable_str.eq_ignore_ascii_case("YES"),
+                    is_primary_key,
+                });
+            }
+        }
+
+        let idx_rows = sqlx::query(
+            r#"
+            SELECT tablename, indexname, indexdef
+            FROM pg_indexes
+            WHERE schemaname = 'public'
+            ORDER BY tablename, indexname
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in idx_rows {
+            let table_name: String = row.try_get("tablename")?;
+            let index_name: String = row.try_get("indexname")?;
+            let definition: String = row.try_get("indexdef")?;
+            let is_optimizer_managed = index_name.starts_with("idx_opt_");
+            if let Some(table) = tables_map.get_mut(&table_name) {
+                table.indexes.push(IndexInfo {
+                    table_name,
+                    index_name,
+                    definition,
+                    is_optimizer_managed,
+                });
+            }
+        }
+
+        Ok(SchemaContext {
+            tables: tables_map.into_values().collect(),
+        })
+    }
+
+    /// Execute `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` inside a rolled-back READ ONLY transaction.
+    pub async fn explain_analyze(&self, sql: &str) -> Result<PlanMetrics, CoreError> {
+        let sanitized = validate_read_only_sql(sql)?;
+        let mut conn = self.pool.acquire().await?;
+
+        sqlx::query("BEGIN TRANSACTION READ ONLY")
+            .execute(&mut *conn)
+            .await?;
+
+        let result = async {
+            sqlx::query("SET LOCAL statement_timeout = '30000'")
+                .execute(&mut *conn)
+                .await?;
+            let explain_sql = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sanitized}");
+            let row = sqlx::query(&explain_sql).fetch_one(&mut *conn).await?;
+            let json_plan: Value = row.try_get(0)?;
+            parse_explain_json(&json_plan)
+        }
+        .await;
+
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        result
+    }
+
+    /// Execute a validated DDL statement (callers must validate via `validator::validate_optimizer_index_ddl`).
+    pub async fn execute_ddl(&self, ddl: &str) -> Result<(), CoreError> {
+        sqlx::query(ddl).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Run `ANALYZE` on a list of validated public table names so the planner sees fresh index stats.
+    pub async fn analyze_tables(&self, tables: &[String]) -> Result<(), CoreError> {
+        let mut seen = BTreeSet::new();
+        for table in tables {
+            if !is_valid_pg_ident(table) || !seen.insert(table.as_str()) {
+                continue;
+            }
+            let sql = format!("ANALYZE \"public\".\"{table}\"");
+            sqlx::query(&sql).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// List all optimizer-managed (`idx_opt_%`) indexes in the `public` schema.
+    pub async fn list_optimizer_indexes(&self) -> Result<Vec<String>, CoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT indexname
+            FROM pg_indexes
+            WHERE schemaname = 'public'
+              AND indexname LIKE 'idx_opt_%'
+            ORDER BY indexname
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut names = Vec::with_capacity(rows.len());
+        for row in rows {
+            names.push(row.try_get::<String, _>("indexname")?);
+        }
+        Ok(names)
+    }
+
+    /// Safely drop a single `idx_opt_*` index in `public` schema.
+    pub async fn drop_optimizer_index(&self, index_name: &str) -> Result<(), CoreError> {
+        if !index_name.starts_with("idx_opt_") || !is_valid_pg_ident(index_name) {
+            return Err(CoreError::InvalidIndexDdl(format!(
+                "refusing to drop non-optimizer index '{index_name}'"
+            )));
+        }
+        let sql = format!("DROP INDEX IF EXISTS \"public\".\"{index_name}\"");
+        sqlx::query(&sql).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Reset and populate a 230,000-row e-commerce dataset using PostgreSQL `COPY FROM STDIN`.
+    pub async fn seed_ecommerce_data(&self) -> Result<SeedStats, CoreError> {
+        const CUSTOMERS: u64 = 25_000;
+        const PRODUCTS: u64 = 5_000;
+        const ORDERS: u64 = 80_000;
+        const ORDER_ITEMS: u64 = 120_000;
+        const CHUNK_ROWS: usize = 5_000;
+
+        let started = Instant::now();
+
+        let ddl_statements = [
+            "DROP TABLE IF EXISTS order_items CASCADE",
+            "DROP TABLE IF EXISTS orders CASCADE",
+            "DROP TABLE IF EXISTS products CASCADE",
+            "DROP TABLE IF EXISTS customers CASCADE",
+            r#"CREATE TABLE customers (
+                id INT PRIMARY KEY,
+                email TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                country TEXT NOT NULL,
+                tier TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL
+            )"#,
+            r#"CREATE TABLE products (
+                id INT PRIMARY KEY,
+                sku TEXT NOT NULL,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                price_cents INT NOT NULL,
+                stock INT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL
+            )"#,
+            r#"CREATE TABLE orders (
+                id INT PRIMARY KEY,
+                customer_id INT NOT NULL,
+                status TEXT NOT NULL,
+                total_cents INT NOT NULL,
+                region TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL
+            )"#,
+            r#"CREATE TABLE order_items (
+                id INT PRIMARY KEY,
+                order_id INT NOT NULL,
+                product_id INT NOT NULL,
+                quantity INT NOT NULL,
+                unit_price_cents INT NOT NULL
+            )"#,
+        ];
+
+        for stmt in ddl_statements {
+            sqlx::query(stmt).execute(&self.pool).await?;
+        }
+
+        let mut rng = StdRng::seed_from_u64(2026_1214);
+        let now = Utc::now();
+        let countries = ["US", "DE", "GB", "CA", "FR", "NL", "JP", "AU", "IR", "SE"];
+        let tiers = ["free", "free", "free", "pro", "pro", "enterprise"];
+        let categories = [
+            "Electronics",
+            "Home",
+            "Books",
+            "Apparel",
+            "Sports",
+            "Industrial",
+            "Gaming",
+            "Audio",
+        ];
+        let statuses = [
+            "pending",
+            "paid",
+            "paid",
+            "shipped",
+            "shipped",
+            "cancelled",
+            "refunded",
+        ];
+        let regions = [
+            "us-east",
+            "us-west",
+            "eu-west",
+            "eu-central",
+            "ap-south",
+            "me-central",
+        ];
+
+        // 1. Seed customers (25,000)
+        {
+            let mut copy = self
+                .pool
+                .copy_in_raw(
+                    "COPY customers (id, email, full_name, country, tier, created_at) FROM STDIN",
+                )
+                .await?;
+            let mut buf = String::with_capacity(512 * 1024);
+            for id in 1..=CUSTOMERS {
+                let raw_name: String = Name().fake_with_rng(&mut rng);
+                let full_name = escape_copy_text(&raw_name);
+                let email = format!("customer{id}@example.com");
+                let country = countries[rng.random_range(0..countries.len())];
+                let tier = tiers[rng.random_range(0..tiers.len())];
+                let days_ago = rng.random_range(0..730_i64);
+                let created_at = (now - ChronoDuration::days(days_ago)).to_rfc3339();
+                let _ = writeln!(
+                    buf,
+                    "{id}\t{email}\t{full_name}\t{country}\t{tier}\t{created_at}"
+                );
+                if (id as usize).is_multiple_of(CHUNK_ROWS) {
+                    copy.send(buf.as_bytes()).await?;
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
+                copy.send(buf.as_bytes()).await?;
+            }
+            copy.finish().await?;
+        }
+
+        // 2. Seed products (5,000)
+        {
+            let mut copy = self
+                .pool
+                .copy_in_raw(
+                    "COPY products (id, sku, name, category, price_cents, stock, created_at) FROM STDIN",
+                )
+                .await?;
+            let mut buf = String::with_capacity(256 * 1024);
+            for id in 1..=PRODUCTS {
+                let buzz: String = Buzzword().fake_with_rng(&mut rng);
+                let name = escape_copy_text(&format!("{buzz} Item #{id}"));
+                let sku = format!("SKU-{id:06}");
+                let category = categories[rng.random_range(0..categories.len())];
+                let price_cents = rng.random_range(500..65_000_i32);
+                let stock = rng.random_range(0..500_i32);
+                let days_ago = rng.random_range(0..730_i64);
+                let created_at = (now - ChronoDuration::days(days_ago)).to_rfc3339();
+                let _ = writeln!(
+                    buf,
+                    "{id}\t{sku}\t{name}\t{category}\t{price_cents}\t{stock}\t{created_at}"
+                );
+                if (id as usize).is_multiple_of(CHUNK_ROWS) {
+                    copy.send(buf.as_bytes()).await?;
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
+                copy.send(buf.as_bytes()).await?;
+            }
+            copy.finish().await?;
+        }
+
+        // 3. Seed orders (80,000)
+        {
+            let mut copy = self
+                .pool
+                .copy_in_raw(
+                    "COPY orders (id, customer_id, status, total_cents, region, created_at) FROM STDIN",
+                )
+                .await?;
+            let mut buf = String::with_capacity(512 * 1024);
+            for id in 1..=ORDERS {
+                let customer_id = rng.random_range(1..=CUSTOMERS);
+                let status = statuses[rng.random_range(0..statuses.len())];
+                let total_cents = rng.random_range(1_000..250_000_i32);
+                let region = regions[rng.random_range(0..regions.len())];
+                let minutes_ago = rng.random_range(0..(365 * 24 * 60_i64));
+                let created_at = (now - ChronoDuration::minutes(minutes_ago)).to_rfc3339();
+                let _ = writeln!(
+                    buf,
+                    "{id}\t{customer_id}\t{status}\t{total_cents}\t{region}\t{created_at}"
+                );
+                if (id as usize).is_multiple_of(CHUNK_ROWS) {
+                    copy.send(buf.as_bytes()).await?;
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
+                copy.send(buf.as_bytes()).await?;
+            }
+            copy.finish().await?;
+        }
+
+        // 4. Seed order_items (120,000)
+        {
+            let mut copy = self
+                .pool
+                .copy_in_raw(
+                    "COPY order_items (id, order_id, product_id, quantity, unit_price_cents) FROM STDIN",
+                )
+                .await?;
+            let mut buf = String::with_capacity(512 * 1024);
+            for id in 1..=ORDER_ITEMS {
+                let order_id = rng.random_range(1..=ORDERS);
+                let product_id = rng.random_range(1..=PRODUCTS);
+                let quantity = rng.random_range(1..=6_i32);
+                let unit_price_cents = rng.random_range(500..65_000_i32);
+                let _ = writeln!(
+                    buf,
+                    "{id}\t{order_id}\t{product_id}\t{quantity}\t{unit_price_cents}"
+                );
+                if (id as usize).is_multiple_of(CHUNK_ROWS) {
+                    copy.send(buf.as_bytes()).await?;
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
+                copy.send(buf.as_bytes()).await?;
+            }
+            copy.finish().await?;
+        }
+
+        sqlx::query("ANALYZE customers, products, orders, order_items")
+            .execute(&self.pool)
+            .await?;
+
+        Ok(SeedStats {
+            customers: CUSTOMERS,
+            products: PRODUCTS,
+            orders: ORDERS,
+            order_items: ORDER_ITEMS,
+            total_rows: CUSTOMERS + PRODUCTS + ORDERS + ORDER_ITEMS,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_read_only_sql_should_accept_select_and_cte_with_comments() {
+        let sql = "
+            -- leading comment
+            /* multi-line
+               comment */
+            WITH recent AS (
+                SELECT id, customer_id FROM orders WHERE status = 'paid'
+            )
+            SELECT * FROM recent LIMIT 10;
+        ";
+        let sanitized = validate_read_only_sql(sql).expect("valid CTE select");
+        assert!(!sanitized.ends_with(';'));
+        assert!(sanitized.starts_with("WITH"));
+    }
+
+    #[test]
+    fn validate_read_only_sql_should_allow_keywords_inside_string_literals() {
+        let sql = "SELECT * FROM orders WHERE status = 'delete drop update; insert'";
+        let sanitized = validate_read_only_sql(sql).expect("keywords in quotes are safe");
+        assert_eq!(sanitized, sql);
+    }
+
+    #[test]
+    fn validate_read_only_sql_should_reject_dml_ddl_and_stacked_queries() {
+        let bad_cases = [
+            "",
+            "   -- only comment",
+            "DELETE FROM orders",
+            "UPDATE orders SET status = 'paid'",
+            "INSERT INTO customers VALUES (1)",
+            "DROP TABLE orders",
+            "CREATE INDEX idx_x ON orders (status)",
+            "SELECT 1; DROP TABLE orders",
+            "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
+            "SELECT * INTO temp_orders FROM orders",
+        ];
+        for bad in bad_cases {
+            assert!(
+                matches!(validate_read_only_sql(bad), Err(CoreError::UnsafeQuery(_))),
+                "expected UnsafeQuery for: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_explain_json_should_extract_root_buffers_and_distinct_scans() {
+        let fixture = json!([
+            {
+                "Plan": {
+                    "Node Type": "Limit",
+                    "Startup Cost": 1200.50,
+                    "Total Cost": 1850.75,
+                    "Actual Rows": 50,
+                    "Shared Hit Blocks": 310,
+                    "Shared Read Blocks": 920,
+                    "Plans": [
+                        {
+                            "Node Type": "Hash Join",
+                            "Shared Hit Blocks": 300,
+                            "Shared Read Blocks": 900,
+                            "Plans": [
+                                {
+                                    "Node Type": "Seq Scan",
+                                    "Relation Name": "orders",
+                                    "Shared Hit Blocks": 200,
+                                    "Shared Read Blocks": 700
+                                },
+                                {
+                                    "Node Type": "Hash",
+                                    "Plans": [
+                                        {
+                                            "Node Type": "Index Scan",
+                                            "Relation Name": "customers"
+                                        },
+                                        {
+                                            "Node Type": "Seq Scan",
+                                            "Relation Name": "order_items"
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "Planning Time": 0.42,
+                "Execution Time": 84.65
+            }
+        ]);
+
+        let metrics = parse_explain_json(&fixture).expect("parse explain json");
+        assert!((metrics.execution_time_ms - 84.65).abs() < 1e-6);
+        assert!((metrics.planning_time_ms - 0.42).abs() < 1e-6);
+        assert!((metrics.total_cost - 1850.75).abs() < 1e-6);
+        assert!((metrics.startup_cost - 1200.50).abs() < 1e-6);
+        assert_eq!(metrics.actual_rows, 50);
+        // Root buffers are cumulative in Postgres EXPLAIN JSON — must NOT double-count children.
+        assert_eq!(metrics.shared_hit_blocks, 310);
+        assert_eq!(metrics.shared_read_blocks, 920);
+        assert_eq!(metrics.scan_types, vec!["Seq Scan", "Index Scan"]);
+    }
+
+    #[test]
+    fn escape_copy_text_should_escape_backslash_tab_and_newlines() {
+        assert_eq!(escape_copy_text("a\\b\tc\nd\re"), "a\\\\b\\tc\\nd\\re");
+    }
+}
