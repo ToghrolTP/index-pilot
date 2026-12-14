@@ -47,18 +47,22 @@ impl CoreError {
             .is_some_and(|code| code.starts_with("42") || code.starts_with("22"))
     }
 
-    /// Returns `true` when the error indicates unreachable PostgreSQL or pool exhaustion.
+    /// Returns `true` when the error indicates unreachable PostgreSQL, startup/shutdown, or pool/connection exhaustion.
     pub fn is_db_connectivity_error(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Database(
                 sqlx::Error::Io(_)
-                    | sqlx::Error::PoolTimedOut
-                    | sqlx::Error::PoolClosed
-                    | sqlx::Error::Tls(_)
-                    | sqlx::Error::Protocol(_)
-            )
-        )
+                | sqlx::Error::PoolTimedOut
+                | sqlx::Error::PoolClosed
+                | sqlx::Error::Tls(_)
+                | sqlx::Error::Protocol(_)
+                | sqlx::Error::WorkerCrashed,
+            ) => true,
+            Self::Database(sqlx::Error::Database(db_err)) => db_err.code().is_some_and(|code| {
+                code.starts_with("08") || code.starts_with("57P") || code == "53300"
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -113,31 +117,28 @@ mod tests {
         }
     }
 
+    fn fake_db_error(code: Option<&'static str>, message: &'static str) -> CoreError {
+        CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
+            code,
+            message,
+        })))
+    }
+
     #[test]
     fn is_db_query_error_should_match_sqlstate_classes_42_and_22_only() {
-        let syntax_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
-            code: Some("42601"),
-            message: "syntax error at or near FROM",
-        })));
-        assert!(syntax_err.is_db_query_error());
-
-        let data_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
-            code: Some("22P02"),
-            message: "invalid input syntax for type integer",
-        })));
-        assert!(data_err.is_db_query_error());
-
-        let unique_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
-            code: Some("23505"),
-            message: "duplicate key value violates unique constraint",
-        })));
-        assert!(!unique_err.is_db_query_error());
-
-        let no_code_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
-            code: None,
-            message: "missing sqlstate",
-        })));
-        assert!(!no_code_err.is_db_query_error());
+        assert!(fake_db_error(Some("42601"), "syntax error at or near FROM").is_db_query_error());
+        assert!(
+            fake_db_error(Some("22P02"), "invalid input syntax for type integer")
+                .is_db_query_error()
+        );
+        assert!(
+            !fake_db_error(
+                Some("23505"),
+                "duplicate key value violates unique constraint"
+            )
+            .is_db_query_error()
+        );
+        assert!(!fake_db_error(None, "missing sqlstate").is_db_query_error());
         assert!(!CoreError::UnsafeQuery("bad".to_string()).is_db_query_error());
     }
 
@@ -158,8 +159,42 @@ mod tests {
             CoreError::Database(sqlx::Error::Tls("handshake failed".into()))
                 .is_db_connectivity_error()
         );
+        assert!(CoreError::Database(sqlx::Error::WorkerCrashed).is_db_connectivity_error());
 
         assert!(!CoreError::Database(sqlx::Error::RowNotFound).is_db_connectivity_error());
         assert!(!CoreError::Config("bad cfg".to_string()).is_db_connectivity_error());
+    }
+
+    #[test]
+    fn is_db_connectivity_error_should_match_pg_startup_shutdown_capacity_and_connection_sqlstates()
+    {
+        for (code, message) in [
+            ("57P03", "the database system is starting up"),
+            (
+                "57P01",
+                "terminating connection due to administrator command",
+            ),
+            ("53300", "sorry, too many clients already"),
+            ("08006", "connection failure"),
+        ] {
+            assert!(
+                fake_db_error(Some(code), message).is_db_connectivity_error(),
+                "expected SQLSTATE {code} to be treated as DB connectivity error"
+            );
+        }
+
+        for (code, message) in [
+            (Some("42601"), "syntax error at or near FROM"),
+            (
+                Some("23505"),
+                "duplicate key value violates unique constraint",
+            ),
+            (None, "missing sqlstate"),
+        ] {
+            assert!(
+                !fake_db_error(code, message).is_db_connectivity_error(),
+                "expected SQLSTATE {code:?} not to be treated as DB connectivity error"
+            );
+        }
     }
 }

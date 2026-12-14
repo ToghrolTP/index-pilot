@@ -32,10 +32,16 @@ async fn send_json<T: DeserializeOwned>(
         .oneshot(req.body(payload).expect("valid request"))
         .await
         .expect("router response");
-    assert_eq!(res.status(), StatusCode::OK, "unexpected status for {uri}");
+    let status = res.status();
     let bytes = to_bytes(res.into_body(), 2 * 1024 * 1024)
         .await
         .expect("response bytes");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unexpected status for {uri}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
     serde_json::from_slice(&bytes).expect("valid JSON response DTO")
 }
 
@@ -80,7 +86,12 @@ async fn end_to_end_api_health_seed_schema_benchmark_and_rollback() {
 
     let report: BenchmarkReport =
         send_json(&router, Method::POST, "/api/v1/benchmark", Some(bench_req)).await;
-    assert!(report.after.execution_time_ms <= report.before.execution_time_ms);
+    assert!(
+        report.after.execution_time_ms <= report.before.execution_time_ms,
+        "expected after <= before, got before={}ms after={}ms",
+        report.before.execution_time_ms,
+        report.after.execution_time_ms
+    );
     assert!(
         report
             .after

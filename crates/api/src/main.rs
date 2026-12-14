@@ -47,11 +47,12 @@ async fn shutdown_signal() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Load .env via ApiConfig::from_env() before EnvFilter reads RUST_LOG.
+    let cfg = ApiConfig::from_env()?;
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("index_pilot_api=info,tower_http=info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let cfg = ApiConfig::from_env()?;
     let router = build_app(&cfg)?;
 
     let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await?;

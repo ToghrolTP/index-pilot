@@ -466,6 +466,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn schema_endpoint_should_return_internal_error_when_service_fails() {
+        let failing_mock = Arc::new(MockApiService {
+            fail_schema: true,
+            ..Default::default()
+        });
+        let (_state, router) = test_router(failing_mock);
+
+        let (status, json) = read_json(
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/schema")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(json["error"]["code"], "internal_error");
+    }
+
+    #[tokio::test]
     async fn analyze_should_default_lang_to_en_and_map_core_errors() {
         let mock = Arc::new(MockApiService::default());
         let (_state, router) = test_router(mock.clone());
@@ -661,21 +685,43 @@ mod tests {
         });
         let (_state, router) = test_router(offline_mock);
 
-        for (lang, expected_ext, expected_text) in [
+        for (lang, expected_ext, expected_text, benchmark, expected_section, absent_section) in [
             (
                 Lang::En,
                 "-en.md",
                 "# Index Pilot — PostgreSQL Optimization Report",
+                Some(sample_benchmark()),
+                "## Before vs. After Benchmark",
+                "## Baseline Metrics",
+            ),
+            (
+                Lang::En,
+                "-en.md",
+                "# Index Pilot — PostgreSQL Optimization Report",
+                None,
+                "## Baseline Metrics",
+                "## Before vs. After Benchmark",
             ),
             (
                 Lang::Fa,
                 "-fa.md",
                 "# گزارش بهینه‌سازی کوئری PostgreSQL — Index Pilot",
+                Some(sample_benchmark()),
+                "## مقایسه عملکرد قبل و بعد",
+                "## شاخص‌های پایه (قبل از ایندکس)",
+            ),
+            (
+                Lang::Fa,
+                "-fa.md",
+                "# گزارش بهینه‌سازی کوئری PostgreSQL — Index Pilot",
+                None,
+                "## شاخص‌های پایه (قبل از ایندکس)",
+                "## مقایسه عملکرد قبل و بعد",
             ),
         ] {
             let payload = serde_json::to_string(&ReportRequest {
                 analysis: sample_analysis(lang),
-                benchmark: Some(sample_benchmark()),
+                benchmark,
                 lang,
             })
             .expect("serialize report req");
@@ -698,11 +744,10 @@ mod tests {
             let filename = json["filename"].as_str().expect("filename");
             assert!(filename.starts_with("index-pilot-"));
             assert!(filename.ends_with(expected_ext));
-            assert!(
-                json["markdown"]
-                    .as_str()
-                    .is_some_and(|md| md.contains(expected_text))
-            );
+            let markdown = json["markdown"].as_str().expect("markdown");
+            assert!(markdown.contains(expected_text));
+            assert!(markdown.contains(expected_section));
+            assert!(!markdown.contains(absent_section));
         }
     }
 
