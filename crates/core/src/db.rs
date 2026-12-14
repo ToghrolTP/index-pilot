@@ -523,6 +523,15 @@ impl DbClient {
         Ok(Self { pool })
     }
 
+    /// Lazily configure a PostgreSQL connection pool without immediate network I/O.
+    pub fn connect_lazy(database_url: &str) -> Result<Self, CoreError> {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_lazy(database_url)?;
+        Ok(Self { pool })
+    }
+
     /// Borrow the underlying `PgPool`.
     pub fn pool(&self) -> &PgPool {
         &self.pool
@@ -1123,5 +1132,16 @@ mod tests {
                 Err(CoreError::InvalidIndexDdl(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn connect_lazy_should_accept_valid_url_without_network_and_reject_invalid_url() {
+        let db = DbClient::connect_lazy("postgres://postgres:postgres@127.0.0.1:1/index_pilot")
+            .expect("syntactically valid postgres URL must construct lazy pool");
+        assert_eq!(db.pool().options().get_max_connections(), 5);
+
+        let err = DbClient::connect_lazy("not-a-valid-url")
+            .expect_err("malformed URL must fail synchronously");
+        assert!(matches!(err, CoreError::Database(_)));
     }
 }

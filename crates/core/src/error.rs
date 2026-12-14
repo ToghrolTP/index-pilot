@@ -35,3 +35,131 @@ pub enum CoreError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl CoreError {
+    /// Returns `true` when PostgreSQL rejected user SQL/DDL due to syntax, object, or data error (`42*` / `22*`).
+    pub fn is_db_query_error(&self) -> bool {
+        let Self::Database(sqlx::Error::Database(db_err)) = self else {
+            return false;
+        };
+        db_err
+            .code()
+            .is_some_and(|code| code.starts_with("42") || code.starts_with("22"))
+    }
+
+    /// Returns `true` when the error indicates unreachable PostgreSQL or pool exhaustion.
+    pub fn is_db_connectivity_error(&self) -> bool {
+        matches!(
+            self,
+            Self::Database(
+                sqlx::Error::Io(_)
+                    | sqlx::Error::PoolTimedOut
+                    | sqlx::Error::PoolClosed
+                    | sqlx::Error::Tls(_)
+                    | sqlx::Error::Protocol(_)
+            )
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::error::Error as StdError;
+    use std::fmt;
+    use std::io;
+
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct FakeDbError {
+        code: Option<&'static str>,
+        message: &'static str,
+    }
+
+    impl fmt::Display for FakeDbError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl StdError for FakeDbError {}
+
+    impl DatabaseError for FakeDbError {
+        fn message(&self) -> &str {
+            self.message
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            self.code.map(Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn is_db_query_error_should_match_sqlstate_classes_42_and_22_only() {
+        let syntax_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
+            code: Some("42601"),
+            message: "syntax error at or near FROM",
+        })));
+        assert!(syntax_err.is_db_query_error());
+
+        let data_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
+            code: Some("22P02"),
+            message: "invalid input syntax for type integer",
+        })));
+        assert!(data_err.is_db_query_error());
+
+        let unique_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
+            code: Some("23505"),
+            message: "duplicate key value violates unique constraint",
+        })));
+        assert!(!unique_err.is_db_query_error());
+
+        let no_code_err = CoreError::Database(sqlx::Error::Database(Box::new(FakeDbError {
+            code: None,
+            message: "missing sqlstate",
+        })));
+        assert!(!no_code_err.is_db_query_error());
+        assert!(!CoreError::UnsafeQuery("bad".to_string()).is_db_query_error());
+    }
+
+    #[test]
+    fn is_db_connectivity_error_should_match_transport_and_pool_failures() {
+        let io_err = CoreError::Database(sqlx::Error::Io(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        )));
+        assert!(io_err.is_db_connectivity_error());
+        assert!(CoreError::Database(sqlx::Error::PoolTimedOut).is_db_connectivity_error());
+        assert!(CoreError::Database(sqlx::Error::PoolClosed).is_db_connectivity_error());
+        assert!(
+            CoreError::Database(sqlx::Error::Protocol("bad packet".to_string()))
+                .is_db_connectivity_error()
+        );
+        assert!(
+            CoreError::Database(sqlx::Error::Tls("handshake failed".into()))
+                .is_db_connectivity_error()
+        );
+
+        assert!(!CoreError::Database(sqlx::Error::RowNotFound).is_db_connectivity_error());
+        assert!(!CoreError::Config("bad cfg".to_string()).is_db_connectivity_error());
+    }
+}
