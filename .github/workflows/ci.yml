@@ -43,17 +43,27 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Verify zero TUI dependencies in core
+      - name: Verify dependency boundaries
         run: |
-          if cargo tree -p index-pilot-core | grep -E "ratatui|crossterm|tui-textarea"; then
-            echo "ERROR: TUI dependency leaked into index-pilot-core"
+          if cargo tree -p index-pilot-core --depth 1 | grep -E "ratatui|crossterm|tui-textarea|axum|tower"; then
+            echo "ERROR: direct TUI or HTTP dependency leaked into index-pilot-core"
+            exit 1
+          fi
+          if cargo tree -p index-pilot-core | grep -E "ratatui|crossterm|tui-textarea|axum"; then
+            echo "ERROR: transitive TUI or Axum dependency leaked into index-pilot-core"
+            exit 1
+          fi
+          if cargo tree -p index-pilot-api --depth 1 | grep -E "\bsqlx\b"; then
+            echo "ERROR: direct sqlx dependency leaked into index-pilot-api"
             exit 1
           fi
 
       - name: Run unit tests
         run: cargo test --workspace
 
-      - name: Run live PostgreSQL 16 integration test
+      - name: Run live PostgreSQL 16 integration tests
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/index_pilot
-        run: cargo test -p index-pilot-core --test postgres_integration -- --ignored --nocapture
+        run: |
+          cargo test -p index-pilot-core --test postgres_integration -- --ignored --nocapture
+          cargo test -p index-pilot-api --test postgres_api_integration -- --ignored --nocapture
