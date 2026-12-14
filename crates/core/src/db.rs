@@ -26,10 +26,18 @@ pub struct DbClient {
     pool: PgPool,
 }
 
-fn flush_word(current: &mut String, words: &mut Vec<String>) {
-    if !current.is_empty() {
-        words.push(std::mem::take(current));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordKind {
+    None,
+    Ident,
+    Number,
+}
+
+fn flush_word(current_word: &mut String, word_kind: &mut WordKind, words: &mut Vec<String>) {
+    if !current_word.is_empty() {
+        words.push(std::mem::take(current_word));
     }
+    *word_kind = WordKind::None;
 }
 
 fn consume_doubled_quote(
@@ -93,12 +101,16 @@ fn consume_escape_string(
     ))
 }
 
-fn is_pg_dollar_tag_start(ch: char) -> bool {
+fn is_pg_ident_start(ch: char) -> bool {
     ch.is_ascii_alphabetic() || ch == '_' || !ch.is_ascii()
 }
 
+fn is_pg_ident_cont(ch: char) -> bool {
+    is_pg_ident_start(ch) || ch.is_ascii_digit() || ch == '$'
+}
+
 fn is_pg_dollar_tag_cont(ch: char) -> bool {
-    is_pg_dollar_tag_start(ch) || ch.is_ascii_digit()
+    is_pg_ident_start(ch) || ch.is_ascii_digit()
 }
 
 fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
@@ -109,7 +121,7 @@ fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
     if next == '$' {
         return Some(start + 2);
     }
-    if !is_pg_dollar_tag_start(next) {
+    if !is_pg_ident_start(next) {
         return None;
     }
     let mut j = start + 2;
@@ -197,6 +209,7 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
     let mut normalized = String::with_capacity(sql.len());
     let mut words = Vec::new();
     let mut current_word = String::new();
+    let mut word_kind = WordKind::None;
     let mut saw_semicolon = false;
     let mut i = 0;
 
@@ -205,7 +218,7 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
 
         // Line comment: `-- ...`
         if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
-            flush_word(&mut current_word, &mut words);
+            flush_word(&mut current_word, &mut word_kind, &mut words);
             i += 2;
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -216,7 +229,7 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
 
         // Nested block comment: `/* /* ... */ */`
         if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            flush_word(&mut current_word, &mut words);
+            flush_word(&mut current_word, &mut word_kind, &mut words);
             i += 2;
             let mut depth = 1usize;
             while i < chars.len() && depth > 0 {
@@ -240,7 +253,7 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
         }
 
         if ch.is_whitespace() {
-            flush_word(&mut current_word, &mut words);
+            flush_word(&mut current_word, &mut word_kind, &mut words);
             normalized.push(ch);
             i += 1;
             continue;
@@ -252,51 +265,71 @@ fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
             ));
         }
 
+        let can_start_prefixed_literal = word_kind == WordKind::None
+            || (word_kind == WordKind::Number && is_pg_numeric_token(&current_word));
+
         // PostgreSQL escape string literal: `E'...'` / `e'...'`
-        if (ch == 'E' || ch == 'e')
-            && (current_word.is_empty() || is_pg_numeric_token(&current_word))
+        if can_start_prefixed_literal
+            && (ch == 'E' || ch == 'e')
             && i + 1 < chars.len()
             && chars[i + 1] == '\''
         {
-            flush_word(&mut current_word, &mut words);
+            flush_word(&mut current_word, &mut word_kind, &mut words);
             i = consume_escape_string(&chars, i, &mut normalized)?;
             continue;
         }
 
         // PostgreSQL dollar-quoted string literal: `$tag$...$tag$`
-        if ch == '$'
-            && (current_word.is_empty() || is_pg_numeric_token(&current_word))
+        if can_start_prefixed_literal
+            && ch == '$'
             && let Some(tag_end) = parse_dollar_delimiter_end(&chars, i)
         {
-            flush_word(&mut current_word, &mut words);
+            flush_word(&mut current_word, &mut word_kind, &mut words);
             i = consume_dollar_quoted(&chars, i, tag_end, &mut normalized)?;
             continue;
         }
 
         match ch {
             '\'' | '"' => {
-                flush_word(&mut current_word, &mut words);
+                flush_word(&mut current_word, &mut word_kind, &mut words);
                 i = consume_doubled_quote(&chars, i, ch, &mut normalized)?;
             }
             ';' => {
-                flush_word(&mut current_word, &mut words);
+                flush_word(&mut current_word, &mut word_kind, &mut words);
                 saw_semicolon = true;
                 i += 1;
             }
-            c if c.is_ascii_alphanumeric() || c == '_' => {
+            c if word_kind == WordKind::Ident && is_pg_ident_cont(c) => {
                 current_word.push(c.to_ascii_uppercase());
                 normalized.push(ch);
                 i += 1;
             }
+            c if word_kind == WordKind::Number && (c.is_ascii_alphanumeric() || c == '_') => {
+                current_word.push(c.to_ascii_uppercase());
+                normalized.push(ch);
+                i += 1;
+            }
+            c if word_kind == WordKind::None && is_pg_ident_start(c) => {
+                word_kind = WordKind::Ident;
+                current_word.push(c.to_ascii_uppercase());
+                normalized.push(ch);
+                i += 1;
+            }
+            c if word_kind == WordKind::None && c.is_ascii_digit() => {
+                word_kind = WordKind::Number;
+                current_word.push(c);
+                normalized.push(ch);
+                i += 1;
+            }
             _ => {
-                flush_word(&mut current_word, &mut words);
+                flush_word(&mut current_word, &mut word_kind, &mut words);
                 normalized.push(ch);
                 i += 1;
             }
         }
     }
 
-    flush_word(&mut current_word, &mut words);
+    flush_word(&mut current_word, &mut word_kind, &mut words);
     Ok((normalized.trim().to_string(), words))
 }
 
@@ -919,6 +952,10 @@ mod tests {
             "SELECT 1e5$x$';$x$; DROP TABLE orders; --'",
             "SELECT 0x1a$x$';$x$; DROP TABLE orders; --'",
             "SELECT 1E'\\''; DROP TABLE orders; --'",
+            "SELECT col$1$x$; DROP TABLE orders; -- $x$",
+            r#"SELECT col$1E'\'; DROP TABLE orders; -- '"#,
+            "SELECT é$x$; DROP TABLE orders; -- $x$",
+            r#"SELECT éE'\'; DROP TABLE orders; -- '"#,
             "SELECT /* /* */ ' */ 1 INTO temp_orders -- '",
             "SELECT /* /* */ 1",
             "SELECT $$unterminated",
