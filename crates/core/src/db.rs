@@ -26,172 +26,241 @@ pub struct DbClient {
     pool: PgPool,
 }
 
-/// Strip SQL `--` line comments and `/* ... */` block comments outside single/double quotes.
-fn strip_sql_comments(sql: &str) -> Result<String, CoreError> {
+fn flush_word(current: &mut String, words: &mut Vec<String>) {
+    if !current.is_empty() {
+        words.push(std::mem::take(current));
+    }
+}
+
+fn consume_doubled_quote(
+    chars: &[char],
+    start: usize,
+    quote: char,
+    normalized: &mut String,
+) -> Result<usize, CoreError> {
+    normalized.push(quote);
+    let mut i = start + 1;
+    while i < chars.len() {
+        let ch = chars[i];
+        normalized.push(ch);
+        if ch == quote {
+            if i + 1 < chars.len() && chars[i + 1] == quote {
+                normalized.push(quote);
+                i += 2;
+                continue;
+            }
+            return Ok(i + 1);
+        }
+        i += 1;
+    }
+    Err(CoreError::UnsafeQuery(
+        "unterminated quoted literal".to_string(),
+    ))
+}
+
+fn consume_escape_string(
+    chars: &[char],
+    start: usize,
+    normalized: &mut String,
+) -> Result<usize, CoreError> {
+    normalized.push(chars[start]);
+    normalized.push('\'');
+    let mut i = start + 2;
+    while i < chars.len() {
+        let ch = chars[i];
+        normalized.push(ch);
+        if ch == '\\' {
+            i += 1;
+            if i >= chars.len() {
+                break;
+            }
+            normalized.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if ch == '\'' {
+            if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                normalized.push('\'');
+                i += 2;
+                continue;
+            }
+            return Ok(i + 1);
+        }
+        i += 1;
+    }
+    Err(CoreError::UnsafeQuery(
+        "unterminated quoted literal".to_string(),
+    ))
+}
+
+fn parse_dollar_delimiter_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'$') {
+        return None;
+    }
+    let next = *chars.get(start + 1)?;
+    if next == '$' {
+        return Some(start + 2);
+    }
+    if !(next.is_ascii_alphabetic() || next == '_') {
+        return None;
+    }
+    let mut j = start + 2;
+    while j < chars.len() {
+        let ch = chars[j];
+        if ch == '$' {
+            return Some(j + 1);
+        }
+        if !(ch.is_ascii_alphanumeric() || ch == '_') {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn consume_dollar_quoted(
+    chars: &[char],
+    start: usize,
+    tag_end: usize,
+    normalized: &mut String,
+) -> Result<usize, CoreError> {
+    let tag = &chars[start..tag_end];
+    for &c in tag {
+        normalized.push(c);
+    }
+    let mut j = tag_end;
+    while j + tag.len() <= chars.len() {
+        if &chars[j..j + tag.len()] == tag {
+            for &c in tag {
+                normalized.push(c);
+            }
+            return Ok(j + tag.len());
+        }
+        normalized.push(chars[j]);
+        j += 1;
+    }
+    Err(CoreError::UnsafeQuery(
+        "unterminated dollar-quoted literal".to_string(),
+    ))
+}
+
+/// Single-pass PostgreSQL lexer that strips comments, validates quote/comment balance,
+/// rejects stacked statements, and extracts unquoted bare SQL word tokens.
+fn lex_read_only_sql(sql: &str) -> Result<(String, Vec<String>), CoreError> {
     let chars: Vec<char> = sql.chars().collect();
-    let mut out = String::with_capacity(sql.len());
+    let mut normalized = String::with_capacity(sql.len());
+    let mut words = Vec::new();
+    let mut current_word = String::new();
+    let mut saw_semicolon = false;
     let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
 
     while i < chars.len() {
         let ch = chars[i];
-        if in_single {
-            out.push(ch);
-            if ch == '\'' {
-                if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                    out.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            out.push(ch);
-            if ch == '"' {
-                if i + 1 < chars.len() && chars[i + 1] == '"' {
-                    out.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
 
-        if ch == '\'' {
-            in_single = true;
-            out.push(ch);
-            i += 1;
-        } else if ch == '"' {
-            in_double = true;
-            out.push(ch);
-            i += 1;
-        } else if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+        // Line comment: `-- ...`
+        if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            flush_word(&mut current_word, &mut words);
             i += 2;
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
-            out.push(' ');
-        } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            normalized.push(' ');
+            continue;
+        }
+
+        // Nested block comment: `/* /* ... */ */`
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            flush_word(&mut current_word, &mut words);
             i += 2;
-            let mut closed = false;
-            while i + 1 < chars.len() {
-                if chars[i] == '*' && chars[i + 1] == '/' {
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if i + 1 < chars.len() && chars[i] == '/' && chars[i + 1] == '*' {
+                    depth += 1;
                     i += 2;
-                    closed = true;
-                    break;
+                } else if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
                 }
-                i += 1;
             }
-            if !closed {
+            if depth > 0 {
                 return Err(CoreError::UnsafeQuery(
                     "unterminated block comment".to_string(),
                 ));
             }
-            out.push(' ');
-        } else {
-            out.push(ch);
-            i += 1;
+            normalized.push(' ');
+            continue;
         }
-    }
 
-    if in_single || in_double {
-        return Err(CoreError::UnsafeQuery(
-            "unterminated quoted literal".to_string(),
-        ));
-    }
-
-    Ok(out)
-}
-
-/// Extract bare SQL word tokens and detect embedded semicolons outside quotes.
-fn tokenize_unquoted_words(sql: &str) -> Result<Vec<String>, CoreError> {
-    let chars: Vec<char> = sql.chars().collect();
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_single {
-            if ch == '\'' {
-                if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
+        if ch.is_whitespace() {
+            flush_word(&mut current_word, &mut words);
+            normalized.push(ch);
             i += 1;
             continue;
         }
-        if in_double {
-            if ch == '"' {
-                if i + 1 < chars.len() && chars[i + 1] == '"' {
-                    i += 2;
-                    continue;
-                }
-                in_double = false;
-            }
-            i += 1;
+
+        if saw_semicolon {
+            return Err(CoreError::UnsafeQuery(
+                "multiple SQL statements are not allowed".to_string(),
+            ));
+        }
+
+        // PostgreSQL escape string literal: `E'...'` / `e'...'`
+        if (ch == 'E' || ch == 'e')
+            && current_word.is_empty()
+            && i + 1 < chars.len()
+            && chars[i + 1] == '\''
+        {
+            i = consume_escape_string(&chars, i, &mut normalized)?;
+            continue;
+        }
+
+        // PostgreSQL dollar-quoted string literal: `$tag$...$tag$`
+        if ch == '$'
+            && current_word.is_empty()
+            && let Some(tag_end) = parse_dollar_delimiter_end(&chars, i)
+        {
+            i = consume_dollar_quoted(&chars, i, tag_end, &mut normalized)?;
             continue;
         }
 
         match ch {
-            '\'' => {
-                if !current.is_empty() {
-                    words.push(std::mem::take(&mut current));
-                }
-                in_single = true;
-            }
-            '"' => {
-                if !current.is_empty() {
-                    words.push(std::mem::take(&mut current));
-                }
-                in_double = true;
+            '\'' | '"' => {
+                flush_word(&mut current_word, &mut words);
+                i = consume_doubled_quote(&chars, i, ch, &mut normalized)?;
             }
             ';' => {
-                return Err(CoreError::UnsafeQuery(
-                    "multiple SQL statements are not allowed".to_string(),
-                ));
+                flush_word(&mut current_word, &mut words);
+                saw_semicolon = true;
+                i += 1;
             }
             c if c.is_ascii_alphanumeric() || c == '_' => {
-                current.push(c.to_ascii_uppercase());
+                current_word.push(c.to_ascii_uppercase());
+                normalized.push(ch);
+                i += 1;
             }
             _ => {
-                if !current.is_empty() {
-                    words.push(std::mem::take(&mut current));
-                }
+                flush_word(&mut current_word, &mut words);
+                normalized.push(ch);
+                i += 1;
             }
         }
-        i += 1;
     }
 
-    if !current.is_empty() {
-        words.push(current);
-    }
-
-    Ok(words)
+    flush_word(&mut current_word, &mut words);
+    Ok((normalized.trim().to_string(), words))
 }
 
 /// Validate that `sql` is a single read-only SELECT (or WITH ... SELECT) statement.
 /// Returns the normalized SQL with comments stripped and any single trailing semicolon removed.
 pub fn validate_read_only_sql(sql: &str) -> Result<String, CoreError> {
-    let stripped = strip_sql_comments(sql)?;
-    let trimmed = stripped.trim();
-    let without_trailing_semi = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
+    let (normalized, words) = lex_read_only_sql(sql)?;
 
-    if without_trailing_semi.is_empty() {
+    if normalized.is_empty() {
         return Err(CoreError::UnsafeQuery("empty SQL query".to_string()));
     }
 
-    let words = tokenize_unquoted_words(without_trailing_semi)?;
     let Some(first) = words.first() else {
         return Err(CoreError::UnsafeQuery("empty SQL query".to_string()));
     };
@@ -216,7 +285,7 @@ pub fn validate_read_only_sql(sql: &str) -> Result<String, CoreError> {
         }
     }
 
-    Ok(without_trailing_semi.to_string())
+    Ok(normalized)
 }
 
 fn collect_scan_types(node: &Value, scans: &mut Vec<String>) {
@@ -481,14 +550,14 @@ impl DbClient {
         Ok(())
     }
 
-    /// List all optimizer-managed (`idx_opt_%`) indexes in the `public` schema.
+    /// List all optimizer-managed (`idx_opt_*`) indexes in the `public` schema.
     pub async fn list_optimizer_indexes(&self) -> Result<Vec<String>, CoreError> {
         let rows = sqlx::query(
             r#"
             SELECT indexname
             FROM pg_indexes
             WHERE schemaname = 'public'
-              AND indexname LIKE 'idx_opt_%'
+              AND starts_with(indexname, 'idx_opt_')
             ORDER BY indexname
             "#,
         )
@@ -786,6 +855,43 @@ mod tests {
                 matches!(validate_read_only_sql(bad), Err(CoreError::UnsafeQuery(_))),
                 "expected UnsafeQuery for: {bad}"
             );
+        }
+    }
+
+    #[test]
+    fn validate_read_only_sql_should_reject_pg_lexer_desync_bypasses() {
+        let bypass_cases = [
+            "SELECT E'\\''; DROP TABLE orders; --'",
+            "SELECT e'\\\\'; DROP TABLE orders; --",
+            "SELECT $$'$$; DROP TABLE orders; -- '",
+            "SELECT $tag$'drop'$tag$; DROP TABLE orders; --",
+            "SELECT /* /* */ ' */ 1 INTO temp_orders -- '",
+            "SELECT /* /* */ 1",
+            "SELECT $$unterminated",
+            "SELECT E'unterminated\\",
+        ];
+        for bad in bypass_cases {
+            assert!(
+                matches!(validate_read_only_sql(bad), Err(CoreError::UnsafeQuery(_))),
+                "expected UnsafeQuery for bypass: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_read_only_sql_should_allow_safe_pg_escape_dollar_and_nested_comments() {
+        let safe_cases = [
+            r#"SELECT E'hello\'world' AS msg"#,
+            r#"SELECT e'back\\slash' AS msg"#,
+            "SELECT $$hello;world; DROP TABLE orders$$ AS msg",
+            "SELECT $tag$semi;colon$tag$ AS msg",
+            "SELECT /* outer /* inner */ still comment */ 1 AS n; -- trailing comment",
+            "SELECT $1 FROM orders WHERE status = 'paid'",
+        ];
+        for safe in safe_cases {
+            let sanitized =
+                validate_read_only_sql(safe).unwrap_or_else(|e| panic!("failed {safe}: {e}"));
+            assert!(sanitized.starts_with("SELECT"));
         }
     }
 
