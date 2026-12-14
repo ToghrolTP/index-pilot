@@ -121,7 +121,11 @@ fn write_metrics_table(out: &mut String, labels: &ReportLabels, columns: &[(&str
         let _ = write!(buf, "{}", p.shared_read_blocks);
     });
     write_metric_row(out, labels.scan_types_label, &plans, |buf, p| {
-        buf.push_str(&p.scan_types.join(", "));
+        if p.scan_types.is_empty() {
+            buf.push('—');
+        } else {
+            buf.push_str(&p.scan_types.join(", "));
+        }
     });
 }
 
@@ -165,7 +169,7 @@ pub fn render_markdown_report(
     } else {
         for idx in &analysis.recommendation.suggested_indexes {
             let _ = writeln!(out, "### `{}` (`{}`)\n", idx.name, idx.table);
-            let _ = writeln!(out, "```sql\n{}\n```\n", idx.ddl);
+            let _ = writeln!(out, "```sql\n{}\n```\n", idx.ddl.trim());
             if !idx.rationale.is_empty() {
                 let _ = writeln!(out, "{}\n", idx.rationale);
             }
@@ -174,7 +178,7 @@ pub fn render_markdown_report(
 
     if let Some(opt_sql) = &analysis.recommendation.optimized_query {
         let _ = writeln!(out, "{}\n", labels.rewritten_query_heading);
-        let _ = writeln!(out, "```sql\n{opt_sql}\n```\n");
+        let _ = writeln!(out, "```sql\n{}\n```\n", opt_sql.trim());
     }
 
     if let Some(bench) = benchmark {
@@ -374,5 +378,23 @@ mod tests {
         assert!(md_fa.contains("_ایندکس جدیدی پیشنهاد نشده است._"));
         assert!(md_fa.contains("| شاخص | قبل | بعد (ایندکس‌ها) |"));
         assert!(!md_fa.contains("بعد (کوئری بازنویسی‌شده)"));
+    }
+
+    #[test]
+    fn render_markdown_report_should_trim_sql_blocks_and_render_dash_on_empty_scans() {
+        let mut analysis = sample_analysis(Lang::En);
+        analysis.baseline.scan_types.clear();
+        analysis.recommendation.suggested_indexes[0].ddl =
+            "  CREATE INDEX IF NOT EXISTS idx_opt_orders_status ON orders (status);  \n"
+                .to_string();
+        analysis.recommendation.optimized_query =
+            Some("\n  SELECT id FROM orders WHERE status = 'paid' \n".to_string());
+
+        let md = render_markdown_report(&analysis, None, Lang::En);
+        assert!(md.contains("| Scan Types | — |"));
+        assert!(md.contains(
+            "```sql\nCREATE INDEX IF NOT EXISTS idx_opt_orders_status ON orders (status);\n```"
+        ));
+        assert!(md.contains("```sql\nSELECT id FROM orders WHERE status = 'paid'\n```"));
     }
 }

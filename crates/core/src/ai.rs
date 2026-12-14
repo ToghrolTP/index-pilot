@@ -14,6 +14,18 @@ use crate::models::{
     AiRecommendation, Lang, LlmProviderMode, PlanMetrics, SchemaContext, SuggestedIndex,
 };
 
+const MAX_ERROR_BODY_CHARS: usize = 512;
+
+fn truncate_error_body(body: &str, max_chars: usize) -> String {
+    let mut chars = body.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
 /// Thin async seam implemented by Ollama, OpenAI-compatible, and test mock backends.
 pub trait LlmBackend: Send + Sync {
     /// Human-readable provider and model identifier (e.g. `ollama (qwen2.5-coder:7b)`).
@@ -90,15 +102,21 @@ impl LlmBackend for OllamaBackend {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = truncate_error_body(
+                    &resp.text().await.unwrap_or_default(),
+                    MAX_ERROR_BODY_CHARS,
+                );
                 return Err(CoreError::LlmUnavailable {
                     details: format!("Ollama HTTP {status}: {body}"),
                 });
             }
 
+            let raw_body = resp.text().await.map_err(|e| CoreError::LlmUnavailable {
+                details: format!("failed to read Ollama response body: {e}"),
+            })?;
             let parsed: OllamaGenerateResponse =
-                resp.json().await.map_err(|e| CoreError::LlmParse {
-                    raw: String::new(),
+                serde_json::from_str(&raw_body).map_err(|e| CoreError::LlmParse {
+                    raw: raw_body,
                     message: format!("invalid Ollama JSON envelope: {e}"),
                 })?;
             Ok(parsed.response)
@@ -188,14 +206,20 @@ impl LlmBackend for OpenAiBackend {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = truncate_error_body(
+                    &resp.text().await.unwrap_or_default(),
+                    MAX_ERROR_BODY_CHARS,
+                );
                 return Err(CoreError::LlmUnavailable {
                     details: format!("OpenAI-compatible HTTP {status}: {body}"),
                 });
             }
 
-            let body: Value = resp.json().await.map_err(|e| CoreError::LlmParse {
-                raw: String::new(),
+            let raw_body = resp.text().await.map_err(|e| CoreError::LlmUnavailable {
+                details: format!("failed to read OpenAI response body: {e}"),
+            })?;
+            let body: Value = serde_json::from_str(&raw_body).map_err(|e| CoreError::LlmParse {
+                raw: raw_body,
                 message: format!("invalid OpenAI JSON envelope: {e}"),
             })?;
 
@@ -472,14 +496,20 @@ struct RawSuggestedIndex {
 
 fn strip_markdown_fences(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if let Some(after_open) = trimmed.strip_prefix("```") {
-        let after_lang = after_open
-            .find('\n')
-            .map(|idx| &after_open[idx + 1..])
-            .unwrap_or(after_open);
-        if let Some(before_close) = after_lang.trim_end().strip_suffix("```") {
-            return before_close.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```")
+        && let Some(before_close) = after_open.trim_end().strip_suffix("```")
+    {
+        if let Some(newline_idx) = before_close.find('\n') {
+            return before_close[newline_idx + 1..].trim();
         }
+        let single_line = before_close.trim_start();
+        if let Some(stripped) = single_line
+            .strip_prefix("json")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return stripped.trim();
+        }
+        return single_line.trim();
     }
     trimmed
 }
@@ -497,13 +527,20 @@ fn normalize_index_name(name: &str, raw: &str) -> Result<String, CoreError> {
             }
         })
         .collect();
-    let normalized = if clean.starts_with("idx_opt_") {
+    let mut normalized = if clean.starts_with("idx_opt_") {
         clean
     } else if let Some(rest) = clean.strip_prefix("idx_") {
         format!("idx_opt_{rest}")
     } else {
         format!("idx_opt_{clean}")
     };
+
+    if normalized.len() > crate::db::MAX_PG_IDENT_BYTES {
+        normalized.truncate(crate::db::MAX_PG_IDENT_BYTES);
+    }
+    while normalized.ends_with('_') && normalized.len() > "idx_opt_".len() {
+        normalized.pop();
+    }
 
     let suffix = normalized
         .strip_prefix("idx_opt_")
@@ -645,7 +682,7 @@ pub fn parse_ai_response(
     let optimized_query = payload
         .optimized_query
         .map(|q| q.trim().to_string())
-        .filter(|q| !q.is_empty());
+        .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("null"));
 
     Ok(AiRecommendation {
         lang,
@@ -1083,5 +1120,151 @@ mod tests {
             rec.suggested_indexes[1].ddl,
             "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_opt_orders_created_at ON public.orders (created_at);"
         );
+    }
+
+    #[test]
+    fn parse_ai_response_should_handle_single_line_fences_null_string_and_63_byte_limit() {
+        let long_name = format!("orders_{}", "x".repeat(80));
+        let raw = format!(
+            r#"```json {{"bottleneck_summary": "Slow scan", "suggested_indexes": [{{"name": "{long_name}", "table": "orders", "ddl": "CREATE INDEX {long_name} ON orders (status);", "rationale": "fast"}}], "optimized_query": "null"}}```"#
+        );
+        let rec = parse_ai_response(&raw, Lang::En, "ollama".to_string()).expect("valid json");
+        assert_eq!(rec.optimized_query, None);
+        assert_eq!(rec.suggested_indexes[0].name.len(), 63);
+        assert!(
+            crate::validator::validate_optimizer_index_ddl(&rec.suggested_indexes[0].ddl).is_ok()
+        );
+    }
+
+    async fn spawn_one_shot_http_server(
+        status_line: &'static str,
+        content_type: &'static str,
+        body: String,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while let Ok(n) = stream.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&tmp[..n]);
+                    if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&req_buf).to_string());
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn ollama_and_openai_backends_should_handle_http_success_errors_and_raw_parse_failures() {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("http client");
+
+        // 1. Ollama success
+        let (url, req_rx) = spawn_one_shot_http_server(
+            "200 OK",
+            "application/json",
+            json!({"response": "{\"ok\":true}"}).to_string(),
+        )
+        .await;
+        let ollama = OllamaBackend::new(client.clone(), url, "qwen2.5-coder:7b".to_string());
+        let out = ollama
+            .generate_json("sys", "usr")
+            .await
+            .expect("ollama 200");
+        assert_eq!(out, "{\"ok\":true}");
+        assert!(req_rx.await.expect("req").starts_with("POST /api/generate"));
+
+        // 2. Ollama HTTP 500 truncated error body
+        let huge_err = "x".repeat(700);
+        let (url, _) =
+            spawn_one_shot_http_server("500 Internal Server Error", "text/plain", huge_err).await;
+        let ollama_err = OllamaBackend::new(client.clone(), url, "qwen".to_string());
+        match ollama_err.generate_json("s", "u").await.expect_err("500") {
+            CoreError::LlmUnavailable { details } => {
+                assert!(details.contains("500"));
+                assert!(details.ends_with("..."));
+                assert!(details.len() < 600);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 3. Ollama invalid envelope preserves raw body
+        let (url, _) =
+            spawn_one_shot_http_server("200 OK", "text/html", "<html>oops</html>".to_string())
+                .await;
+        let ollama_bad = OllamaBackend::new(client.clone(), url, "qwen".to_string());
+        match ollama_bad
+            .generate_json("s", "u")
+            .await
+            .expect_err("bad json")
+        {
+            CoreError::LlmParse { raw, .. } => assert_eq!(raw, "<html>oops</html>"),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 4. OpenAI success checks Authorization header
+        let (url, req_rx) = spawn_one_shot_http_server(
+            "200 OK",
+            "application/json",
+            json!({"choices": [{"message": {"content": "{\"ok\":1}"}}]}).to_string(),
+        )
+        .await;
+        let openai = OpenAiBackend::new(
+            client.clone(),
+            url,
+            "sk-secret".to_string(),
+            "gpt-4o-mini".to_string(),
+        );
+        let out = openai
+            .generate_json("sys", "usr")
+            .await
+            .expect("openai 200");
+        assert_eq!(out, "{\"ok\":1}");
+        let raw_req = req_rx.await.expect("req");
+        assert!(raw_req.contains("POST /chat/completions"));
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-secret"),
+            "missing bearer header in {raw_req}"
+        );
+
+        // 5. OpenAI invalid envelope preserves raw body
+        let (url, _) =
+            spawn_one_shot_http_server("200 OK", "text/plain", "not-json-envelope".to_string())
+                .await;
+        let openai_bad = OpenAiBackend::new(client, url, "sk".to_string(), "gpt".to_string());
+        match openai_bad
+            .generate_json("s", "u")
+            .await
+            .expect_err("bad env")
+        {
+            CoreError::LlmParse { raw, .. } => assert_eq!(raw, "not-json-envelope"),
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

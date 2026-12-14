@@ -906,7 +906,6 @@ dependencies = [
 name = "index-pilot-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "dotenvy",
  "fake",

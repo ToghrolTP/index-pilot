@@ -46,6 +46,15 @@ async fn end_to_end_seed_explain_apply_benchmark_and_rollback() {
         .await
         .expect("apply and benchmark");
     assert!(report.after.execution_time_ms <= report.before.execution_time_ms);
+    assert!(
+        report
+            .after
+            .scan_types
+            .iter()
+            .any(|s| s.contains("Index") || s.contains("Bitmap")),
+        "expected index/bitmap scan after applying index, got {:?}",
+        report.after.scan_types
+    );
 
     let dropped = validator
         .rollback_optimizer_indexes()

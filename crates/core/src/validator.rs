@@ -1,16 +1,8 @@
 use std::collections::BTreeSet;
 
-use crate::db::{DbClient, validate_read_only_sql};
+use crate::db::{DbClient, is_valid_idx_opt_name, validate_read_only_sql};
 use crate::error::CoreError;
 use crate::models::{BenchmarkReport, PlanMetrics, SpeedupSummary, SuggestedIndex};
-
-fn is_valid_idx_opt_name(name: &str) -> bool {
-    name.starts_with("idx_opt_")
-        && name.len() > "idx_opt_".len()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
 
 fn is_valid_table_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -77,27 +69,28 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
         ));
     }
 
-    let tokens: Vec<&str> = without_trailing_semi.split_whitespace().collect();
+    let tokens = collect_ws_tokens(without_trailing_semi);
     let mut pos = 0;
 
-    let expect_kw = |tokens: &[&str], pos: &mut usize, kw: &str| -> Result<(), CoreError> {
-        match tokens.get(*pos) {
-            Some(tok) if tok.eq_ignore_ascii_case(kw) => {
-                *pos += 1;
-                Ok(())
+    let expect_kw =
+        |tokens: &[(usize, &str)], pos: &mut usize, kw: &str| -> Result<(), CoreError> {
+            match tokens.get(*pos) {
+                Some((_, tok)) if tok.eq_ignore_ascii_case(kw) => {
+                    *pos += 1;
+                    Ok(())
+                }
+                other => Err(CoreError::InvalidIndexDdl(format!(
+                    "expected '{kw}', found '{}'",
+                    other.map_or("<eof>", |(_, tok)| *tok)
+                ))),
             }
-            other => Err(CoreError::InvalidIndexDdl(format!(
-                "expected '{kw}', found '{}'",
-                other.copied().unwrap_or("<eof>")
-            ))),
-        }
-    };
+        };
 
     expect_kw(&tokens, &mut pos, "CREATE")?;
 
     if tokens
         .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("UNIQUE"))
+        .is_some_and(|(_, t)| t.eq_ignore_ascii_case("UNIQUE"))
     {
         pos += 1;
     }
@@ -106,27 +99,27 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
 
     if tokens
         .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("CONCURRENTLY"))
+        .is_some_and(|(_, t)| t.eq_ignore_ascii_case("CONCURRENTLY"))
     {
         pos += 1;
     }
 
     if tokens
         .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("IF"))
+        .is_some_and(|(_, t)| t.eq_ignore_ascii_case("IF"))
     {
         expect_kw(&tokens, &mut pos, "IF")?;
         expect_kw(&tokens, &mut pos, "NOT")?;
         expect_kw(&tokens, &mut pos, "EXISTS")?;
     }
 
-    let raw_index_name = tokens.get(pos).copied().ok_or_else(|| {
+    let (_, raw_index_name) = tokens.get(pos).copied().ok_or_else(|| {
         CoreError::InvalidIndexDdl("missing index name in CREATE INDEX".to_string())
     })?;
     let index_name = parse_identifier(raw_index_name, "index name")?;
     if !is_valid_idx_opt_name(&index_name) {
         return Err(CoreError::InvalidIndexDdl(format!(
-            "index name '{raw_index_name}' must match idx_opt_[a-z0-9_]+"
+            "index name '{raw_index_name}' must match idx_opt_[a-z0-9_]+ (<= 63 bytes)"
         )));
     }
     pos += 1;
@@ -135,23 +128,98 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
 
     if tokens
         .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("ONLY"))
+        .is_some_and(|(_, t)| t.eq_ignore_ascii_case("ONLY"))
     {
         pos += 1;
     }
 
-    let raw_table_token = tokens.get(pos).copied().ok_or_else(|| {
+    let (table_tok_start, raw_table_token) = tokens.get(pos).copied().ok_or_else(|| {
         CoreError::InvalidIndexDdl("missing target table name after ON".to_string())
     })?;
     let table_name = parse_public_table_name(raw_table_token)?;
 
-    if !without_trailing_semi.contains('(') || !without_trailing_semi.contains(')') {
+    let table_part_len = raw_table_token
+        .split('(')
+        .next()
+        .map_or(raw_table_token.len(), str::len);
+    let after_table = &without_trailing_semi[table_tok_start + table_part_len..];
+    validate_index_column_parens(after_table)?;
+
+    Ok((index_name, table_name))
+}
+
+fn collect_ws_tokens(input: &str) -> Vec<(usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut tok_start: Option<usize> = None;
+    for (idx, ch) in input.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = tok_start.take() {
+                tokens.push((start, &input[start..idx]));
+            }
+        } else if tok_start.is_none() {
+            tok_start = Some(idx);
+        }
+    }
+    if let Some(start) = tok_start {
+        tokens.push((start, &input[start..]));
+    }
+    tokens
+}
+
+fn validate_index_column_parens(after_table: &str) -> Result<(), CoreError> {
+    let mut depth: i32 = 0;
+    let mut in_single = false;
+    let mut first_group_start: Option<usize> = None;
+    let mut first_group_end: Option<usize> = None;
+    let mut chars = after_table.char_indices().peekable();
+
+    while let Some((idx, ch)) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '(' => {
+                if depth == 0 && first_group_start.is_none() {
+                    first_group_start = Some(idx + ch.len_utf8());
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(CoreError::InvalidIndexDdl(
+                        "unbalanced parentheses in CREATE INDEX statement".to_string(),
+                    ));
+                }
+                if depth == 0 && first_group_end.is_none() {
+                    first_group_end = Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if in_single || depth != 0 {
         return Err(CoreError::InvalidIndexDdl(
-            "CREATE INDEX statement must specify indexed columns in parentheses".to_string(),
+            "unbalanced quotes or parentheses in CREATE INDEX statement".to_string(),
         ));
     }
 
-    Ok((index_name, table_name))
+    match (first_group_start, first_group_end) {
+        (Some(start), Some(end)) if !after_table[start..end].trim().is_empty() => Ok(()),
+        _ => Err(CoreError::InvalidIndexDdl(
+            "CREATE INDEX statement must specify non-empty indexed columns in parentheses"
+                .to_string(),
+        )),
+    }
 }
 
 fn sanitize_optional_query(optimized_query: Option<&str>) -> Option<String> {
@@ -174,7 +242,7 @@ pub fn compute_speedup(before: &PlanMetrics, after: &PlanMetrics) -> SpeedupSumm
     let execution_time_speedup = if after.execution_time_ms > 0.0 {
         before.execution_time_ms / after.execution_time_ms
     } else if before.execution_time_ms > 0.0 {
-        before.execution_time_ms
+        (before.execution_time_ms / 0.001).max(1.0)
     } else {
         1.0
     };
@@ -348,10 +416,20 @@ mod tests {
         .expect("valid unquoted uppercase index and quoted mixed-case table");
         assert_eq!(idx5, "idx_opt_orders_status");
         assert_eq!(tbl5, "Orders");
+
+        let exact_63 = format!("idx_opt_{}", "a".repeat(63 - "idx_opt_".len()));
+        let (idx6, tbl6) = validate_optimizer_index_ddl(&format!(
+            "CREATE INDEX {exact_63} ON orders USING btree (lower(email)) WHERE (status = ')');"
+        ))
+        .expect("valid 63-byte index and quoted paren predicate");
+        assert_eq!(idx6, exact_63);
+        assert_eq!(tbl6, "orders");
     }
 
     #[test]
     fn validate_optimizer_index_ddl_should_reject_non_opt_names_and_injections() {
+        let too_long_64 = format!("idx_opt_{}", "a".repeat(64 - "idx_opt_".len()));
+        let too_long_ddl = format!("CREATE INDEX {too_long_64} ON orders (status);");
         let bad_cases = [
             "DROP TABLE orders;",
             "CREATE INDEX idx_regular ON orders (status);",
@@ -369,6 +447,10 @@ mod tests {
             "CREATE INDEX idx_opt_a ON \"orders (status);",
             "CREATE INDEX idx_opt_a ON orders\" (status);",
             "CREATE INDEX idx_opt_a ON orders;",
+            "CREATE INDEX idx_opt_a ON orders ();",
+            "CREATE INDEX idx_opt_a ON orders )(;",
+            "CREATE INDEX idx_opt_a ON orders (status (;",
+            &too_long_ddl,
         ];
         for bad in bad_cases {
             assert!(
@@ -409,6 +491,12 @@ mod tests {
         let zero_after = plan_with(0.0, 0.0, 0);
         let safe = compute_speedup(&before, &zero_after);
         assert!(safe.execution_time_speedup.is_finite());
+        assert!(safe.execution_time_speedup >= 1.0);
+
+        let sub_ms_before = plan_with(0.5, 10.0, 2);
+        let sub_ms_zero = compute_speedup(&sub_ms_before, &zero_after);
+        assert!(sub_ms_zero.execution_time_speedup >= 1.0);
+        assert!((sub_ms_zero.execution_time_speedup - 500.0).abs() < 1e-6);
 
         let zero_before = plan_with(0.0, 0.0, 0);
         let zero_both = compute_speedup(&zero_before, &zero_after);
@@ -416,5 +504,35 @@ mod tests {
         assert!((zero_both.execution_time_reduction_pct - 0.0).abs() < 1e-6);
         assert!((zero_both.cost_reduction_pct - 0.0).abs() < 1e-6);
         assert!((zero_both.shared_read_reduction_pct - 0.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn apply_and_benchmark_should_validate_query_and_ddl_before_network() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/index_pilot")
+            .expect("lazy pool");
+        let validator = Validator::new(unsafe_db_from_pool(pool));
+
+        let err_sql = validator
+            .apply_and_benchmark("DELETE FROM orders", &[], None)
+            .await
+            .expect_err("unsafe query rejected before DB");
+        assert!(matches!(err_sql, CoreError::UnsafeQuery(_)));
+
+        let bad_idx = SuggestedIndex {
+            name: "idx_bad".to_string(),
+            table: "orders".to_string(),
+            ddl: "CREATE INDEX idx_bad ON orders (status);".to_string(),
+            rationale: "test".to_string(),
+        };
+        let err_ddl = validator
+            .apply_and_benchmark("SELECT * FROM orders", &[bad_idx], None)
+            .await
+            .expect_err("invalid ddl rejected before DB");
+        assert!(matches!(err_ddl, CoreError::InvalidIndexDdl(_)));
+    }
+
+    fn unsafe_db_from_pool(pool: sqlx::PgPool) -> DbClient {
+        DbClient::from_pool(pool)
     }
 }

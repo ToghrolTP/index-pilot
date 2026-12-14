@@ -9,7 +9,7 @@ use fake::faker::name::en::Name;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde_json::Value;
-use sqlx::postgres::{PgPoolCopyExt, PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use crate::error::CoreError;
@@ -395,6 +395,11 @@ pub fn parse_explain_json(value: &Value) -> Result<PlanMetrics, CoreError> {
     let plan = root_entry.get("Plan").ok_or_else(|| {
         CoreError::QueryExecution("EXPLAIN JSON entry missing 'Plan' object".to_string())
     })?;
+    if !plan.is_object() {
+        return Err(CoreError::QueryExecution(
+            "EXPLAIN JSON 'Plan' entry is not an object".to_string(),
+        ));
+    }
 
     let execution_time_ms = root_entry
         .get("Execution Time")
@@ -412,7 +417,16 @@ pub fn parse_explain_json(value: &Value) -> Result<PlanMetrics, CoreError> {
         .get("Startup Cost")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    let actual_rows = plan.get("Actual Rows").and_then(Value::as_u64).unwrap_or(0);
+    let actual_rows = plan
+        .get("Actual Rows")
+        .and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0)
+                    .map(|f| f.round() as u64)
+            })
+        })
+        .unwrap_or(0);
     let shared_hit_blocks = plan
         .get("Shared Hit Blocks")
         .and_then(Value::as_u64)
@@ -453,11 +467,52 @@ pub fn escape_copy_text(input: &str) -> String {
     out
 }
 
+pub(crate) const MAX_PG_IDENT_BYTES: usize = 63;
+
+pub(crate) fn is_valid_idx_opt_name(name: &str) -> bool {
+    name.starts_with("idx_opt_")
+        && name.len() > "idx_opt_".len()
+        && name.len() <= MAX_PG_IDENT_BYTES
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 fn is_valid_pg_ident(ident: &str) -> bool {
     !ident.is_empty() && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+async fn copy_table_rows<F>(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    copy_sql: &str,
+    total_rows: u64,
+    chunk_rows: usize,
+    mut write_row: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(u64, &mut String),
+{
+    let mut copy = tx.copy_in_raw(copy_sql).await?;
+    let mut buf = String::with_capacity(512 * 1024);
+    for id in 1..=total_rows {
+        write_row(id, &mut buf);
+        if (id as usize).is_multiple_of(chunk_rows) {
+            copy.send(buf.as_bytes()).await?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        copy.send(buf.as_bytes()).await?;
+    }
+    copy.finish().await?;
+    Ok(())
+}
+
 impl DbClient {
+    /// Wrap an existing `PgPool`.
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
     /// Connect to PostgreSQL using `database_url`.
     pub async fn connect(database_url: &str) -> Result<Self, CoreError> {
         let pool = PgPoolOptions::new()
@@ -515,7 +570,9 @@ impl DbClient {
             FROM information_schema.table_constraints tc
             JOIN information_schema.key_column_usage kcu
               ON tc.constraint_name = kcu.constraint_name
+             AND tc.constraint_schema = kcu.constraint_schema
              AND tc.table_schema = kcu.table_schema
+             AND tc.table_name = kcu.table_name
             WHERE tc.table_schema = 'public'
               AND tc.constraint_type = 'PRIMARY KEY'
             "#,
@@ -591,24 +648,23 @@ impl DbClient {
     /// Execute `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` inside a rolled-back READ ONLY transaction.
     pub async fn explain_analyze(&self, sql: &str) -> Result<PlanMetrics, CoreError> {
         let sanitized = validate_read_only_sql(sql)?;
-        let mut conn = self.pool.acquire().await?;
-
-        sqlx::query("BEGIN TRANSACTION READ ONLY")
-            .execute(&mut *conn)
-            .await?;
+        let mut tx = self.pool.begin().await?;
 
         let result = async {
+            sqlx::query("SET TRANSACTION READ ONLY")
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("SET LOCAL statement_timeout = '30000'")
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await?;
             let explain_sql = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sanitized}");
-            let row = sqlx::query(&explain_sql).fetch_one(&mut *conn).await?;
+            let row = sqlx::query(&explain_sql).fetch_one(&mut *tx).await?;
             let json_plan: Value = row.try_get(0)?;
             parse_explain_json(&json_plan)
         }
         .await;
 
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        let _ = tx.rollback().await;
         result
     }
 
@@ -622,7 +678,12 @@ impl DbClient {
     pub async fn analyze_tables(&self, tables: &[String]) -> Result<(), CoreError> {
         let mut seen = BTreeSet::new();
         for table in tables {
-            if !is_valid_pg_ident(table) || !seen.insert(table.as_str()) {
+            if !is_valid_pg_ident(table) {
+                return Err(CoreError::InvalidIndexDdl(format!(
+                    "invalid table identifier for ANALYZE: '{table}'"
+                )));
+            }
+            if !seen.insert(table.as_str()) {
                 continue;
             }
             let sql = format!("ANALYZE \"public\".\"{table}\"");
@@ -654,9 +715,9 @@ impl DbClient {
 
     /// Safely drop a single `idx_opt_*` index in `public` schema.
     pub async fn drop_optimizer_index(&self, index_name: &str) -> Result<(), CoreError> {
-        if !index_name.starts_with("idx_opt_") || !is_valid_pg_ident(index_name) {
+        if !is_valid_idx_opt_name(index_name) {
             return Err(CoreError::InvalidIndexDdl(format!(
-                "refusing to drop non-optimizer index '{index_name}'"
+                "refusing to drop non-optimizer or invalid index '{index_name}'"
             )));
         }
         let sql = format!("DROP INDEX IF EXISTS \"public\".\"{index_name}\"");
@@ -673,6 +734,7 @@ impl DbClient {
         const CHUNK_ROWS: usize = 5_000;
 
         let started = Instant::now();
+        let mut tx = self.pool.begin().await?;
 
         let ddl_statements = [
             "DROP TABLE IF EXISTS order_items CASCADE",
@@ -714,7 +776,7 @@ impl DbClient {
         ];
 
         for stmt in ddl_statements {
-            sqlx::query(stmt).execute(&self.pool).await?;
+            sqlx::query(stmt).execute(&mut *tx).await?;
         }
 
         let mut rng = StdRng::seed_from_u64(2026_1214);
@@ -750,15 +812,12 @@ impl DbClient {
         ];
 
         // 1. Seed customers (25,000)
-        {
-            let mut copy = self
-                .pool
-                .copy_in_raw(
-                    "COPY customers (id, email, full_name, country, tier, created_at) FROM STDIN",
-                )
-                .await?;
-            let mut buf = String::with_capacity(512 * 1024);
-            for id in 1..=CUSTOMERS {
+        copy_table_rows(
+            &mut tx,
+            "COPY customers (id, email, full_name, country, tier, created_at) FROM STDIN",
+            CUSTOMERS,
+            CHUNK_ROWS,
+            |id, buf| {
                 let raw_name: String = Name().fake_with_rng(&mut rng);
                 let full_name = escape_copy_text(&raw_name);
                 let email = format!("customer{id}@example.com");
@@ -770,27 +829,17 @@ impl DbClient {
                     buf,
                     "{id}\t{email}\t{full_name}\t{country}\t{tier}\t{created_at}"
                 );
-                if (id as usize).is_multiple_of(CHUNK_ROWS) {
-                    copy.send(buf.as_bytes()).await?;
-                    buf.clear();
-                }
-            }
-            if !buf.is_empty() {
-                copy.send(buf.as_bytes()).await?;
-            }
-            copy.finish().await?;
-        }
+            },
+        )
+        .await?;
 
         // 2. Seed products (5,000)
-        {
-            let mut copy = self
-                .pool
-                .copy_in_raw(
-                    "COPY products (id, sku, name, category, price_cents, stock, created_at) FROM STDIN",
-                )
-                .await?;
-            let mut buf = String::with_capacity(256 * 1024);
-            for id in 1..=PRODUCTS {
+        copy_table_rows(
+            &mut tx,
+            "COPY products (id, sku, name, category, price_cents, stock, created_at) FROM STDIN",
+            PRODUCTS,
+            CHUNK_ROWS,
+            |id, buf| {
                 let buzz: String = Buzzword().fake_with_rng(&mut rng);
                 let name = escape_copy_text(&format!("{buzz} Item #{id}"));
                 let sku = format!("SKU-{id:06}");
@@ -803,27 +852,17 @@ impl DbClient {
                     buf,
                     "{id}\t{sku}\t{name}\t{category}\t{price_cents}\t{stock}\t{created_at}"
                 );
-                if (id as usize).is_multiple_of(CHUNK_ROWS) {
-                    copy.send(buf.as_bytes()).await?;
-                    buf.clear();
-                }
-            }
-            if !buf.is_empty() {
-                copy.send(buf.as_bytes()).await?;
-            }
-            copy.finish().await?;
-        }
+            },
+        )
+        .await?;
 
         // 3. Seed orders (80,000)
-        {
-            let mut copy = self
-                .pool
-                .copy_in_raw(
-                    "COPY orders (id, customer_id, status, total_cents, region, created_at) FROM STDIN",
-                )
-                .await?;
-            let mut buf = String::with_capacity(512 * 1024);
-            for id in 1..=ORDERS {
+        copy_table_rows(
+            &mut tx,
+            "COPY orders (id, customer_id, status, total_cents, region, created_at) FROM STDIN",
+            ORDERS,
+            CHUNK_ROWS,
+            |id, buf| {
                 let customer_id = rng.random_range(1..=CUSTOMERS);
                 let status = statuses[rng.random_range(0..statuses.len())];
                 let total_cents = rng.random_range(1_000..250_000_i32);
@@ -834,27 +873,17 @@ impl DbClient {
                     buf,
                     "{id}\t{customer_id}\t{status}\t{total_cents}\t{region}\t{created_at}"
                 );
-                if (id as usize).is_multiple_of(CHUNK_ROWS) {
-                    copy.send(buf.as_bytes()).await?;
-                    buf.clear();
-                }
-            }
-            if !buf.is_empty() {
-                copy.send(buf.as_bytes()).await?;
-            }
-            copy.finish().await?;
-        }
+            },
+        )
+        .await?;
 
         // 4. Seed order_items (120,000)
-        {
-            let mut copy = self
-                .pool
-                .copy_in_raw(
-                    "COPY order_items (id, order_id, product_id, quantity, unit_price_cents) FROM STDIN",
-                )
-                .await?;
-            let mut buf = String::with_capacity(512 * 1024);
-            for id in 1..=ORDER_ITEMS {
+        copy_table_rows(
+            &mut tx,
+            "COPY order_items (id, order_id, product_id, quantity, unit_price_cents) FROM STDIN",
+            ORDER_ITEMS,
+            CHUNK_ROWS,
+            |id, buf| {
                 let order_id = rng.random_range(1..=ORDERS);
                 let product_id = rng.random_range(1..=PRODUCTS);
                 let quantity = rng.random_range(1..=6_i32);
@@ -863,20 +892,15 @@ impl DbClient {
                     buf,
                     "{id}\t{order_id}\t{product_id}\t{quantity}\t{unit_price_cents}"
                 );
-                if (id as usize).is_multiple_of(CHUNK_ROWS) {
-                    copy.send(buf.as_bytes()).await?;
-                    buf.clear();
-                }
-            }
-            if !buf.is_empty() {
-                copy.send(buf.as_bytes()).await?;
-            }
-            copy.finish().await?;
-        }
+            },
+        )
+        .await?;
 
         sqlx::query("ANALYZE customers, products, orders, order_items")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+
+        tx.commit().await?;
 
         Ok(SeedStats {
             customers: CUSTOMERS,
@@ -1049,5 +1073,55 @@ mod tests {
     #[test]
     fn escape_copy_text_should_escape_backslash_tab_and_newlines() {
         assert_eq!(escape_copy_text("a\\b\tc\nd\re"), "a\\\\b\\tc\\nd\\re");
+    }
+
+    #[test]
+    fn parse_explain_json_should_reject_non_object_plan_and_accept_float_rows() {
+        assert!(matches!(
+            parse_explain_json(&json!([{"Plan": null}])),
+            Err(CoreError::QueryExecution(_))
+        ));
+        let metrics = parse_explain_json(&json!([{
+            "Plan": {
+                "Node Type": "Seq Scan",
+                "Actual Rows": 50.0,
+                "Total Cost": 12.5
+            },
+            "Execution Time": 1.25
+        }]))
+        .expect("float actual rows");
+        assert_eq!(metrics.actual_rows, 50);
+    }
+
+    #[test]
+    fn is_valid_idx_opt_name_should_enforce_prefix_charset_and_63_byte_limit() {
+        let exact_63 = format!("idx_opt_{}", "a".repeat(63 - "idx_opt_".len()));
+        assert_eq!(exact_63.len(), 63);
+        assert!(is_valid_idx_opt_name(&exact_63));
+
+        let too_long_64 = format!("idx_opt_{}", "a".repeat(64 - "idx_opt_".len()));
+        assert!(!is_valid_idx_opt_name(&too_long_64));
+        assert!(!is_valid_idx_opt_name("idx_opt_"));
+        assert!(!is_valid_idx_opt_name("idx_opt_UPPER"));
+    }
+
+    #[tokio::test]
+    async fn analyze_tables_and_drop_optimizer_index_should_reject_invalid_identifiers_before_network()
+     {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/index_pilot")
+            .expect("lazy pool");
+        let db = DbClient::from_pool(pool);
+
+        assert!(matches!(
+            db.analyze_tables(&["bad;table".to_string()]).await,
+            Err(CoreError::InvalidIndexDdl(_))
+        ));
+        for bad in ["idx_opt_", "idx_opt_UPPER", "regular_idx"] {
+            assert!(matches!(
+                db.drop_optimizer_index(bad).await,
+                Err(CoreError::InvalidIndexDdl(_))
+            ));
+        }
     }
 }

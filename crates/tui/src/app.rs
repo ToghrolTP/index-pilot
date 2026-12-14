@@ -152,10 +152,14 @@ impl<'a> App<'a> {
                 WorkerEvent::SchemaLoaded(schema) => {
                     let count = schema.tables.len();
                     self.schema = schema;
-                    if count > 0 && self.table_state.selected().is_none() {
-                        self.table_state.select(Some(0));
-                    } else if count == 0 {
+                    if count == 0 {
                         self.table_state.select(None);
+                    } else {
+                        match self.table_state.selected() {
+                            None => self.table_state.select(Some(0)),
+                            Some(idx) if idx >= count => self.table_state.select(Some(count - 1)),
+                            Some(_) => {}
+                        }
                     }
                     if self.busy.as_deref() == Some("Connecting to PostgreSQL...") {
                         self.busy = None;
@@ -503,6 +507,7 @@ mod tests {
 
         app.handle_key(key(KeyCode::Char('q')));
         assert!(!app.should_quit);
+        assert!(app.current_sql().contains('q'));
 
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.mode, InputMode::Normal);
@@ -805,5 +810,37 @@ mod tests {
         app.drain_events();
         assert!(app.status_is_error);
         assert_eq!(app.status_message, "boom");
+    }
+
+    #[test]
+    fn schema_loaded_should_clamp_table_selection_when_tables_shrink() {
+        use index_pilot_core::models::TableSchema;
+
+        let make_table = |name: &str| TableSchema {
+            name: name.to_string(),
+            estimated_rows: 10,
+            columns: vec![],
+            indexes: vec![],
+        };
+
+        let (cmd_tx, _cmd_rx) = unbounded_channel();
+        let (evt_tx, evt_rx) = unbounded_channel();
+        let mut app = App::new(cmd_tx, evt_rx);
+
+        let _ = evt_tx.send(WorkerEvent::SchemaLoaded(SchemaContext {
+            tables: vec![make_table("a"), make_table("b"), make_table("c")],
+        }));
+        app.drain_events();
+        app.table_state.select(Some(2));
+
+        let _ = evt_tx.send(WorkerEvent::SchemaLoaded(SchemaContext {
+            tables: vec![make_table("a")],
+        }));
+        app.drain_events();
+        assert_eq!(app.table_state.selected(), Some(0));
+
+        let _ = evt_tx.send(WorkerEvent::SchemaLoaded(SchemaContext { tables: vec![] }));
+        app.drain_events();
+        assert_eq!(app.table_state.selected(), None);
     }
 }

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Clippy, Tests & PostgreSQL 16 Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: index_pilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d index_pilot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify zero TUI dependencies in core
+        run: |
+          if cargo tree -p index-pilot-core | grep -E "ratatui|crossterm|tui-textarea"; then
+            echo "ERROR: TUI dependency leaked into index-pilot-core"
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: cargo test --workspace
+
+      - name: Run live PostgreSQL 16 integration test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/index_pilot
+        run: cargo test -p index-pilot-core --test postgres_integration -- --ignored --nocapture
