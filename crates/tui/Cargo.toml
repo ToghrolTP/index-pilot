@@ -1,0 +1,21 @@
+[package]
+name = "index-pilot-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "index-pilot"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+crossterm.workspace = true
+index-pilot-core = { path = "../core" }
+ratatui.workspace = true
+tokio.workspace = true
+tui-textarea.workspace = true
+
+[lints]
+workspace = true
