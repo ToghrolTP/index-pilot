@@ -313,10 +313,12 @@ impl AiAdvisor {
             LlmProviderMode::Auto => {
                 let ollama_err = match &self.ollama {
                     Some(backend) => {
-                        match backend.generate_json(&system_prompt, &user_prompt).await {
-                            Ok(raw) => {
-                                return parse_ai_response(&raw, lang, backend.provider_label());
-                            }
+                        match backend
+                            .generate_json(&system_prompt, &user_prompt)
+                            .await
+                            .and_then(|raw| parse_ai_response(&raw, lang, backend.provider_label()))
+                        {
+                            Ok(rec) => return Ok(rec),
                             Err(err) => err.to_string(),
                         }
                     }
@@ -325,8 +327,17 @@ impl AiAdvisor {
 
                 match &self.openai {
                     Some(fallback) => {
-                        match fallback.generate_json(&system_prompt, &user_prompt).await {
-                            Ok(raw) => (raw, format!("{}-fallback", fallback.provider_label())),
+                        match fallback
+                            .generate_json(&system_prompt, &user_prompt)
+                            .await
+                            .and_then(|raw| {
+                                parse_ai_response(
+                                    &raw,
+                                    lang,
+                                    format!("{}-fallback", fallback.provider_label()),
+                                )
+                            }) {
+                            Ok(rec) => return Ok(rec),
                             Err(fallback_err) => {
                                 return Err(CoreError::LlmUnavailable {
                                     details: format!(
@@ -473,7 +484,7 @@ fn strip_markdown_fences(raw: &str) -> &str {
     trimmed
 }
 
-fn normalize_index_name(name: &str) -> String {
+fn normalize_index_name(name: &str, raw: &str) -> Result<String, CoreError> {
     let clean: String = name
         .trim()
         .to_ascii_lowercase()
@@ -486,13 +497,122 @@ fn normalize_index_name(name: &str) -> String {
             }
         })
         .collect();
-    if clean.starts_with("idx_opt_") {
+    let normalized = if clean.starts_with("idx_opt_") {
         clean
     } else if let Some(rest) = clean.strip_prefix("idx_") {
         format!("idx_opt_{rest}")
     } else {
         format!("idx_opt_{clean}")
+    };
+
+    let suffix = normalized
+        .strip_prefix("idx_opt_")
+        .unwrap_or_default()
+        .trim_matches('_');
+    if suffix.is_empty() {
+        return Err(CoreError::LlmParse {
+            raw: raw.to_string(),
+            message: format!("suggested index name '{name}' is empty after normalization"),
+        });
     }
+
+    Ok(normalized)
+}
+
+fn next_sql_token<'a>(input: &'a str, pos: &mut usize) -> Option<(usize, usize, &'a str)> {
+    let bytes = input.as_bytes();
+    while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+        *pos += 1;
+    }
+    if *pos >= bytes.len() {
+        return None;
+    }
+    let start = *pos;
+    if bytes[*pos] == b'"' {
+        *pos += 1;
+        while *pos < bytes.len() {
+            if bytes[*pos] == b'"' {
+                *pos += 1;
+                if *pos < bytes.len() && bytes[*pos] == b'"' {
+                    *pos += 1;
+                } else {
+                    break;
+                }
+            } else {
+                *pos += 1;
+            }
+        }
+    } else {
+        while *pos < bytes.len() && !bytes[*pos].is_ascii_whitespace() {
+            *pos += 1;
+        }
+    }
+    Some((start, *pos, &input[start..*pos]))
+}
+
+fn align_ddl_index_name(ddl: &str, expected_name: &str, raw: &str) -> Result<String, CoreError> {
+    let trimmed = ddl.trim().trim_end_matches(';').trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::LlmParse {
+            raw: raw.to_string(),
+            message: format!("empty DDL for suggested index '{expected_name}'"),
+        });
+    }
+
+    let parse_err = |msg: &str| CoreError::LlmParse {
+        raw: raw.to_string(),
+        message: format!("invalid CREATE INDEX DDL for '{expected_name}': {msg}"),
+    };
+
+    let mut pos = 0;
+    let (_, _, create_tok) =
+        next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("missing CREATE"))?;
+    if !create_tok.eq_ignore_ascii_case("CREATE") {
+        return Err(parse_err("expected CREATE"));
+    }
+
+    let mut tok = next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("expected INDEX"))?;
+    if tok.2.eq_ignore_ascii_case("UNIQUE") {
+        tok = next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("expected INDEX"))?;
+    }
+    if !tok.2.eq_ignore_ascii_case("INDEX") {
+        return Err(parse_err("expected INDEX"));
+    }
+
+    tok = next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("missing index name"))?;
+    if tok.2.eq_ignore_ascii_case("CONCURRENTLY") {
+        tok = next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("missing index name"))?;
+    }
+    if tok.2.eq_ignore_ascii_case("IF") {
+        let not_tok =
+            next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("expected NOT EXISTS"))?;
+        let exists_tok =
+            next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("expected EXISTS"))?;
+        if !not_tok.2.eq_ignore_ascii_case("NOT") || !exists_tok.2.eq_ignore_ascii_case("EXISTS") {
+            return Err(parse_err("expected IF NOT EXISTS"));
+        }
+        tok = next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("missing index name"))?;
+    }
+
+    let (name_start, name_end, index_name_tok) = tok;
+    if index_name_tok.eq_ignore_ascii_case("ON")
+        || index_name_tok.trim_matches('"').trim().is_empty()
+    {
+        return Err(parse_err("missing index name before ON"));
+    }
+
+    let (_, _, on_tok) =
+        next_sql_token(trimmed, &mut pos).ok_or_else(|| parse_err("expected ON clause"))?;
+    if !on_tok.eq_ignore_ascii_case("ON") {
+        return Err(parse_err("expected ON after index name"));
+    }
+
+    Ok(format!(
+        "{}{}{};",
+        &trimmed[..name_start],
+        expected_name,
+        &trimmed[name_end..]
+    ))
 }
 
 /// Parse and normalize raw LLM JSON output into an `AiRecommendation`.
@@ -511,19 +631,16 @@ pub fn parse_ai_response(
         .suggested_indexes
         .into_iter()
         .map(|item| {
-            let name = normalize_index_name(&item.name);
-            let mut ddl = item.ddl.trim().to_string();
-            if !ddl.ends_with(';') {
-                ddl.push(';');
-            }
-            SuggestedIndex {
+            let name = normalize_index_name(&item.name, raw)?;
+            let ddl = align_ddl_index_name(&item.ddl, &name, raw)?;
+            Ok(SuggestedIndex {
                 name,
                 table: item.table.trim().to_string(),
                 ddl,
                 rationale: item.rationale.trim().to_string(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, CoreError>>()?;
 
     let optimized_query = payload
         .optimized_query
@@ -862,6 +979,109 @@ mod tests {
         assert_eq!(
             advisor_cloud.provider_status_label(),
             "auto (ollama->cloud)"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_mode_should_fallback_to_openai_when_ollama_returns_malformed_json() {
+        let ollama = Arc::new(MockBackend {
+            label: "ollama (qwen2.5-coder:7b)".to_string(),
+            outcome: Ok("{not valid json".to_string()),
+        });
+        let openai = Arc::new(MockBackend {
+            label: "openai (gpt-4o-mini)".to_string(),
+            outcome: Ok(valid_llm_json()),
+        });
+
+        let advisor = AiAdvisor::with_backends(LlmProviderMode::Auto, Some(ollama), Some(openai));
+        let rec = advisor
+            .analyze(
+                "SELECT * FROM orders WHERE status = 'paid'",
+                &sample_schema(),
+                &sample_plan(),
+                Lang::En,
+            )
+            .await
+            .expect("fallback succeeds on ollama malformed json");
+
+        assert!(rec.provider_used.contains("fallback"));
+        assert_eq!(rec.suggested_indexes.len(), 1);
+        assert_eq!(rec.suggested_indexes[0].name, "idx_opt_orders_status");
+    }
+
+    #[test]
+    fn parse_ai_response_should_reject_empty_index_names_and_ddls() {
+        for bad_name in ["", "   ", "idx_", "idx_opt_"] {
+            let raw = json!({
+                "bottleneck_summary": "Seq scan",
+                "suggested_indexes": [{
+                    "name": bad_name,
+                    "table": "orders",
+                    "ddl": "CREATE INDEX IF NOT EXISTS idx_opt_orders_status ON orders (status);",
+                    "rationale": "speed"
+                }]
+            })
+            .to_string();
+            let err = parse_ai_response(&raw, Lang::En, "ollama".to_string())
+                .expect_err("empty normalized index name must fail");
+            assert!(matches!(err, CoreError::LlmParse { .. }));
+        }
+
+        for bad_ddl in [
+            "",
+            "   ",
+            ";",
+            "CREATE INDEX ON orders (status);",
+            "CREATE INDEX IF NOT EXISTS ON orders (status);",
+            "CREATE UNIQUE INDEX CONCURRENTLY ON orders (status);",
+        ] {
+            let raw = json!({
+                "bottleneck_summary": "Seq scan",
+                "suggested_indexes": [{
+                    "name": "orders_status",
+                    "table": "orders",
+                    "ddl": bad_ddl,
+                    "rationale": "speed"
+                }]
+            })
+            .to_string();
+            let err = parse_ai_response(&raw, Lang::En, "ollama".to_string())
+                .expect_err("empty or unnamed DDL must fail");
+            assert!(matches!(err, CoreError::LlmParse { .. }));
+        }
+    }
+
+    #[test]
+    fn parse_ai_response_should_align_ddl_index_name_with_normalized_name() {
+        let raw = json!({
+            "bottleneck_summary": "Seq scan",
+            "suggested_indexes": [
+                {
+                    "name": "orders_status",
+                    "table": "orders",
+                    "ddl": "CREATE INDEX orders_status ON orders (status)",
+                    "rationale": "speed"
+                },
+                {
+                    "name": "idx_orders_created_at",
+                    "table": "orders",
+                    "ddl": "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS wrong_idx ON public.orders (created_at);",
+                    "rationale": "sort"
+                }
+            ]
+        })
+        .to_string();
+
+        let rec = parse_ai_response(&raw, Lang::En, "ollama".to_string()).expect("valid json");
+        assert_eq!(rec.suggested_indexes[0].name, "idx_opt_orders_status");
+        assert_eq!(
+            rec.suggested_indexes[0].ddl,
+            "CREATE INDEX idx_opt_orders_status ON orders (status);"
+        );
+        assert_eq!(rec.suggested_indexes[1].name, "idx_opt_orders_created_at");
+        assert_eq!(
+            rec.suggested_indexes[1].ddl,
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_opt_orders_created_at ON public.orders (created_at);"
         );
     }
 }
