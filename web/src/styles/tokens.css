@@ -1,0 +1,77 @@
+/* Gravity UI --g-* token architecture adapted to Warm Dark Gruvbox + BiDi typography */
+:root {
+  /* Fonts */
+  --g-text-body-font-family: 'Vazirmatn', 'Vazir', 'Tahoma', system-ui, -apple-system, sans-serif;
+  --g-text-code-font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Gravity UI Type Scale */
+  --g-text-header-2-font-size: 24px;
+  --g-text-header-2-line-height: 28px;
+  --g-text-header-1-font-size: 20px;
+  --g-text-header-1-line-height: 24px;
+  --g-text-subheader-3-font-size: 17px;
+  --g-text-subheader-3-line-height: 24px;
+  --g-text-subheader-2-font-size: 15px;
+  --g-text-subheader-2-line-height: 20px;
+  --g-text-subheader-1-font-size: 13px;
+  --g-text-subheader-1-line-height: 18px;
+  --g-text-body-2-font-size: 15px;
+  --g-text-body-2-line-height: 20px;
+  --g-text-body-1-font-size: 13px;
+  --g-text-body-1-line-height: 18px;
+  --g-text-body-short-font-size: 13px;
+  --g-text-body-short-line-height: 16px;
+  --g-text-caption-2-font-size: 11px;
+  --g-text-caption-2-line-height: 16px;
+  --g-text-code-2-font-size: 14px;
+  --g-text-code-2-line-height: 20px;
+  --g-text-code-1-font-size: 12px;
+  --g-text-code-1-line-height: 18px;
+
+  /* Radii (Gravity UI XS -> L) */
+  --g-border-radius-xs: 3px;
+  --g-border-radius-s: 5px;
+  --g-border-radius-m: 6px;
+  --g-border-radius-l: 8px;
+
+  /* Warm Dark Gruvbox Surfaces & Lines */
+  --g-color-base-background: #1d2021;
+  --g-color-base-float: #282828;
+  --g-color-base-float-accent: #32302f;
+  --g-color-base-simple-hover: rgba(235, 219, 178, 0.06);
+  --g-color-base-selection: rgba(215, 153, 33, 0.16);
+  --g-color-line-generic: rgba(235, 219, 178, 0.14);
+  --g-color-line-generic-hover: rgba(235, 219, 178, 0.24);
+  --g-color-line-brand: #fabd2f;
+
+  /* Text Hierarchy */
+  --g-color-text-primary: #ebdbb2;
+  --g-color-text-complementary: #d5c4a1;
+  --g-color-text-secondary: #a89984;
+  --g-color-text-hint: #7c6f64;
+
+  /* Brand & Semantic Accents */
+  --g-color-base-brand: #d79921;
+  --g-color-base-brand-hover: #fabd2f;
+  --g-color-text-brand: #fabd2f;
+  --g-color-text-brand-contrast: #1d2021;
+
+  --g-color-text-positive: #b8bb26;
+  --g-color-base-positive-light: rgba(184, 187, 38, 0.16);
+
+  --g-color-text-danger: #fb4934;
+  --g-color-base-danger-light: rgba(251, 73, 52, 0.16);
+
+  --g-color-text-warning: #fabd2f;
+  --g-color-base-warning-light: rgba(250, 189, 47, 0.16);
+
+  --g-color-text-info: #83a598;
+  --g-color-base-info-light: rgba(131, 165, 152, 0.16);
+
+  --g-color-text-misc: #d5c4a1;
+  --g-color-base-misc-light: rgba(168, 153, 132, 0.14);
+
+  /* Elevation */
+  --g-shadow-card: 0 1px 4px rgba(0, 0, 0, 0.35);
+  --g-shadow-modal: 0 12px 36px rgba(0, 0, 0, 0.6);
+}
