@@ -65,14 +65,15 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   async function request<T>(path: string, init: RequestInit): Promise<T> {
     let response: Response;
+    let rawText: string;
     try {
       response = await fetchImpl(`${baseUrl}${path}`, init);
+      rawText = await response.text();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw new ApiRequestError(0, 'network_error', message);
     }
 
-    const rawText = await response.text();
     let parsed: unknown = null;
     if (rawText.trim().length > 0) {
       try {
@@ -88,6 +89,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       }
       const fallbackMsg = rawText.trim() || `HTTP ${response.status}`;
       throw new ApiRequestError(response.status, 'http_error', fallbackMsg);
+    }
+
+    if (parsed === null) {
+      throw new ApiRequestError(response.status, 'http_error', 'Invalid or empty JSON response');
     }
 
     return parsed as T;

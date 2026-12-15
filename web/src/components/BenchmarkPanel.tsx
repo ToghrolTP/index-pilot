@@ -48,10 +48,10 @@ function ComparisonBars(props: {
       <h3 class="g-bar-title">{props.title}</h3>
       <div style="display: flex; flex-direction: column; gap: 10px;">
         {rows.map((row) => (
-          <div key={row.label} dir="ltr" class="ltr-isolate">
+          <div key={row.label}>
             <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;">
               <span style="color: var(--g-color-text-secondary);">{row.label}</span>
-              <span class="mono tabular-nums">{row.valueText}</span>
+              <span dir="ltr" class="mono tabular-nums ltr-isolate">{row.valueText}</span>
             </div>
             <svg width="100%" height="12" viewBox="0 0 100 12" preserveAspectRatio="none" role="img" aria-label={row.label}>
               <rect x="0" y="0" width="100" height="12" rx="3" fill="rgba(235, 219, 178, 0.1)" />

@@ -55,8 +55,8 @@ export const AnalysisPanel = component$<AnalysisPanelProps>((props) => {
               <p class="g-empty-state">{t.noIndexesSuggested}</p>
             ) : (
               <div class="g-suggestion-list" style="margin-top: 8px;">
-                {rec.suggested_indexes.map((idx) => (
-                  <div key={idx.name} class="g-suggestion-card">
+                {rec.suggested_indexes.map((idx, i) => (
+                  <div key={`${idx.name}-${i}`} class="g-suggestion-card">
                     <div class="g-card-header" style="margin-bottom: 0;">
                       <div class="g-topbar-group">
                         <span class="g-label g-label-info ltr-isolate mono">{idx.name}</span>

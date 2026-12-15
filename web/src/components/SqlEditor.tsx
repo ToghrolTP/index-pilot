@@ -35,7 +35,7 @@ export const SqlEditor = component$<SqlEditorProps>((props) => {
     <section class="g-card">
       <div class="g-card-header">
         <div class="g-topbar-group">
-          <h2 class="g-card-title">{t.sqlEditorHeading}</h2>
+          <h2 id="sql-editor-heading" class="g-card-title">{t.sqlEditorHeading}</h2>
           <span class="g-hotkey ltr-isolate">{t.shortcutAnalyze}</span>
         </div>
 
@@ -75,6 +75,7 @@ export const SqlEditor = component$<SqlEditorProps>((props) => {
         </div>
         <textarea
           class="g-editor-textarea"
+          aria-labelledby="sql-editor-heading"
           dir="ltr"
           spellcheck={false}
           value={sql}
@@ -102,9 +103,12 @@ export const SqlEditor = component$<SqlEditorProps>((props) => {
                 const end = el.selectionEnd ?? el.value.length;
                 const next = `${el.value.slice(0, start)}  ${el.value.slice(end)}`;
                 el.value = next;
-                el.selectionStart = start + 2;
-                el.selectionEnd = start + 2;
-                void onSqlChange$(next);
+                void onSqlChange$(next).then(() => {
+                  requestAnimationFrame(() => {
+                    el.selectionStart = start + 2;
+                    el.selectionEnd = start + 2;
+                  });
+                });
               }
             }),
           ]}

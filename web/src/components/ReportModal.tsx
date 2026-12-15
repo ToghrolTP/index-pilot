@@ -1,16 +1,18 @@
 import { component$, useVisibleTask$, type PropFunction } from '@builder.io/qwik';
 import type { UiMessages } from '../lib/i18n';
-import type { ReportResponse } from '../lib/types';
+import type { NoticeState, ReportResponse } from '../lib/types';
 
 export interface ReportModalProps {
   t: UiMessages;
   report: ReportResponse | null;
+  notice: NoticeState | null;
   onCopy$: PropFunction<(text: string) => void>;
+  onDismissNotice$: PropFunction<() => void>;
   onClose$: PropFunction<() => void>;
 }
 
 export const ReportModal = component$<ReportModalProps>((props) => {
-  const { t, report, onCopy$, onClose$ } = props;
+  const { t, report, notice, onCopy$, onDismissNotice$, onClose$ } = props;
 
   useVisibleTask$(({ track, cleanup }) => {
     const activeReport = track(() => props.report);
@@ -88,6 +90,19 @@ export const ReportModal = component$<ReportModalProps>((props) => {
             </button>
           </div>
         </div>
+
+        {notice && (
+          <div class={`g-alert g-alert-${notice.tone}`} role="status">
+            <span>{notice.message}</span>
+            <button
+              type="button"
+              class="g-btn g-btn-m g-btn-outlined"
+              onClick$={() => onDismissNotice$()}
+            >
+              {t.dismissNotice}
+            </button>
+          </div>
+        )}
 
         <div class="g-modal-body">
           <pre class="g-code-block" style="white-space: pre-wrap;">

@@ -79,8 +79,10 @@ export interface UiMessages {
   downloadMd: string;
   closeBtn: string;
   seedSuccessPrefix: string;
+  rowsUnit: string;
   rollbackSuccessEmpty: string;
   rollbackSuccessPrefix: string;
+  clipboardUnavailable: string;
   errorPrefix: string;
 }
 
@@ -149,8 +151,10 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     downloadMd: 'دانلود فایل .md',
     closeBtn: 'بستن',
     seedSuccessPrefix: 'داده نمونه تجارت الکترونیک بارگذاری شد',
+    rowsUnit: 'ردیف',
     rollbackSuccessEmpty: 'ایندکس idx_opt_* فعالی برای حذف یافت نشد.',
     rollbackSuccessPrefix: 'ایندکس‌های حذف‌شده',
+    clipboardUnavailable: 'دسترسی به کلیپ‌بورد در دسترس نیست.',
     errorPrefix: 'خطا',
   },
   en: {
@@ -217,8 +221,10 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     downloadMd: 'Download .md',
     closeBtn: 'Close',
     seedSuccessPrefix: 'Sample e-commerce dataset seeded',
+    rowsUnit: 'rows',
     rollbackSuccessEmpty: 'No active idx_opt_* indexes found to drop.',
     rollbackSuccessPrefix: 'Dropped optimizer indexes',
+    clipboardUnavailable: 'Clipboard API unavailable',
     errorPrefix: 'Error',
   },
 };

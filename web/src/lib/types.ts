@@ -139,3 +139,8 @@ export interface ErrorDetail {
 export interface ErrorEnvelope {
   error: ErrorDetail;
 }
+
+export interface NoticeState {
+  tone: 'positive' | 'danger' | 'info';
+  message: string;
+}

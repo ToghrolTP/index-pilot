@@ -188,4 +188,34 @@ describe('createApiClient', () => {
       code: 'network_error',
     });
   });
+
+  it('throws http_error on non-JSON or empty 200 OK responses and network_error on stream read failure', async () => {
+    const htmlOkFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('<html><body>SPA fallback</body></html>', { status: 200 }));
+    const htmlOkApi = createApiClient({ baseUrl: '', fetchImpl: htmlOkFetch });
+
+    await expect(htmlOkApi.getHealth()).rejects.toEqual(
+      new ApiRequestError(200, 'http_error', 'Invalid or empty JSON response'),
+    );
+
+    const emptyOkFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('   ', { status: 200 }));
+    const emptyOkApi = createApiClient({ baseUrl: '', fetchImpl: emptyOkFetch });
+
+    await expect(emptyOkApi.getPresets()).rejects.toEqual(
+      new ApiRequestError(200, 'http_error', 'Invalid or empty JSON response'),
+    );
+
+    const brokenResponse = new Response('partial', { status: 200 });
+    vi.spyOn(brokenResponse, 'text').mockRejectedValueOnce(new TypeError('Stream aborted'));
+    const streamErrFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(brokenResponse);
+    const streamErrApi = createApiClient({ baseUrl: '', fetchImpl: streamErrFetch });
+
+    await expect(streamErrApi.getSchema()).rejects.toMatchObject({
+      name: 'ApiRequestError',
+      status: 0,
+      code: 'network_error',
+      message: 'Stream aborted',
+    });
+  });
 });

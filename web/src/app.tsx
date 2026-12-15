@@ -12,6 +12,7 @@ import type {
   BenchmarkReport,
   HealthResponse,
   Lang,
+  NoticeState,
   PresetQuery,
   ReportResponse,
   SchemaContext,
@@ -25,11 +26,6 @@ type BusyAction =
   | 'seeding'
   | 'exporting';
 
-interface NoticeState {
-  tone: 'positive' | 'danger' | 'info';
-  message: string;
-}
-
 interface AppState {
   lang: Lang;
   busyAction: BusyAction;
@@ -42,6 +38,7 @@ interface AppState {
   benchmark: BenchmarkReport | null;
   reportModal: ReportResponse | null;
   notice: NoticeState | null;
+  modalNotice: NoticeState | null;
 }
 
 const LANG_STORAGE_KEY = 'index-pilot-lang';
@@ -67,6 +64,7 @@ export const App = component$(() => {
     benchmark: null,
     reportModal: null,
     notice: null,
+    modalNotice: null,
   });
 
   useVisibleTask$(async () => {
@@ -108,18 +106,48 @@ export const App = component$(() => {
     }
   });
 
-  const refreshHealthAndSchema = $(async () => {
+  const refreshHealthAndSchema = $(async (surfaceErrors = false) => {
+    if (surfaceErrors) {
+      state.notice = null;
+    }
     const [healthRes, schemaRes] = await Promise.allSettled([
       api.getHealth(),
       api.getSchema(),
     ]);
-    if (healthRes.status === 'fulfilled') {
-      state.health = healthRes.value;
+
+    if (healthRes.status === 'rejected') {
+      state.health = null;
+      state.schema = null;
+      if (surfaceErrors) {
+        state.notice = {
+          tone: 'danger',
+          message: formatApiError(state.lang, healthRes.reason),
+        };
+      }
+      return;
     }
+
+    state.health = healthRes.value;
+    if (!healthRes.value.db_connected) {
+      state.schema = null;
+    }
+
     if (schemaRes.status === 'fulfilled') {
-      state.schema = schemaRes.value;
+      if (healthRes.value.db_connected) {
+        state.schema = schemaRes.value;
+      }
+    } else {
+      state.schema = null;
+      if (surfaceErrors) {
+        state.notice = {
+          tone: 'danger',
+          message: formatApiError(state.lang, schemaRes.reason),
+        };
+      }
     }
   });
+
+  const handleManualRefresh = $(() => refreshHealthAndSchema(true));
 
   const handleToggleLang = $((nextLang: Lang) => {
     state.lang = nextLang;
@@ -152,6 +180,7 @@ export const App = component$(() => {
     }
     state.busyAction = 'analyzing';
     state.notice = null;
+    state.analysis = null;
     state.benchmark = null;
     try {
       state.analysis = await api.analyze({ sql: state.sql, lang: state.lang });
@@ -196,12 +225,12 @@ export const App = component$(() => {
     if (state.busyAction !== 'idle') {
       return;
     }
-    const t = MESSAGES[state.lang];
     state.busyAction = 'rolling_back';
     state.notice = null;
     try {
       const res = await api.rollback();
       await refreshHealthAndSchema();
+      const t = MESSAGES[state.lang];
       state.notice = {
         tone: res.dropped_indexes.length > 0 ? 'positive' : 'info',
         message:
@@ -223,15 +252,15 @@ export const App = component$(() => {
     if (state.busyAction !== 'idle') {
       return;
     }
-    const t = MESSAGES[state.lang];
     state.busyAction = 'seeding';
     state.notice = null;
     try {
       const stats = await api.seed();
       await refreshHealthAndSchema();
+      const t = MESSAGES[state.lang];
       state.notice = {
         tone: 'positive',
-        message: `${t.seedSuccessPrefix} (${stats.total_rows.toLocaleString()} rows, ${stats.elapsed_ms} ms).`,
+        message: `${t.seedSuccessPrefix} (${stats.total_rows.toLocaleString()} ${t.rowsUnit}, ${stats.elapsed_ms} ms).`,
       };
     } catch (err) {
       state.notice = {
@@ -249,6 +278,7 @@ export const App = component$(() => {
     }
     state.busyAction = 'exporting';
     state.notice = null;
+    state.modalNotice = null;
     try {
       state.reportModal = await api.exportReport({
         analysis: state.analysis,
@@ -265,16 +295,24 @@ export const App = component$(() => {
     }
   });
 
-  const handleCopy = $(async (text: string) => {
-    const t = MESSAGES[state.lang];
+  const handleCopy = $(async (text: string, target: 'main' | 'modal' = 'main') => {
+    let nextNotice: NoticeState;
     try {
       await window.navigator.clipboard.writeText(text);
-      state.notice = { tone: 'positive', message: t.copiedNotice };
+      const t = MESSAGES[state.lang];
+      nextNotice = { tone: 'positive', message: t.copiedNotice };
     } catch {
-      state.notice = {
+      const t = MESSAGES[state.lang];
+      nextNotice = {
         tone: 'danger',
-        message: `${t.errorPrefix}: Clipboard API unavailable`,
+        message: `${t.errorPrefix}: ${t.clipboardUnavailable}`,
       };
+    }
+
+    if (target === 'modal') {
+      state.modalNotice = nextNotice;
+    } else {
+      state.notice = nextNotice;
     }
   });
 
@@ -296,7 +334,7 @@ export const App = component$(() => {
         optimizerIndexCount={optimizerIndexCount}
         busyAction={state.busyAction}
         onToggleLang$={handleToggleLang}
-        onRefreshHealth$={refreshHealthAndSchema}
+        onRefreshHealth$={handleManualRefresh}
         onSeed$={handleSeed}
         onRollback$={handleRollback}
       />
@@ -361,9 +399,14 @@ export const App = component$(() => {
       <ReportModal
         t={t}
         report={state.reportModal}
-        onCopy$={handleCopy}
+        notice={state.modalNotice}
+        onCopy$={$((text: string) => handleCopy(text, 'modal'))}
+        onDismissNotice$={$(() => {
+          state.modalNotice = null;
+        })}
         onClose$={$(() => {
           state.reportModal = null;
+          state.modalNotice = null;
         })}
       />
     </div>
