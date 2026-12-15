@@ -67,3 +67,32 @@ jobs:
         run: |
           cargo test -p index-pilot-core --test postgres_integration -- --ignored --nocapture
           cargo test -p index-pilot-api --test postgres_api_integration -- --ignored --nocapture
+
+  web:
+    name: Web Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm run test
+
+      - name: Build bundle
+        run: npm run build

@@ -10,7 +10,7 @@ Index Pilot introspects your PostgreSQL schema, runs safe read-only `EXPLAIN (AN
 +-------------------------------------------------------------------+
 |                        Frontend Consumers                         |
 |  Phase 1: crates/tui (index-pilot Ratatui + Crossterm TUI)        |
-|  Phase 2: Web Dashboard / REST & SSE API (planned)                |
+|  Phase 2: crates/api (Axum 0.8 REST) + web/ (Qwik RTL UI)         |
 +---------------------------------+---------------------------------+
                                   |
                                   v
@@ -41,6 +41,7 @@ Index Pilot introspects your PostgreSQL schema, runs safe read-only `EXPLAIN (AN
 - Rust toolchain (Edition 2024)
 - Docker & Docker Compose (for local PostgreSQL 16)
 - Local [Ollama](https://ollama.com/) (`qwen2.5-coder:7b` by default) and/or an OpenAI-compatible API key
+- Node.js >= 20 and `npm` (optional, for the Phase 2 Web UI)
 
 ### Setup & Run
 
@@ -56,6 +57,19 @@ Once inside the TUI:
 3. Press `r` to run `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` and fetch AI index recommendations.
 4. Press `a` to validate and create the suggested `idx_opt_*` indexes, run `ANALYZE`, and benchmark Before vs. After metrics.
 5. Press `d` to roll back all `idx_opt_*` indexes, or `e` to export a Markdown report (`reports/index-pilot-YYYYMMDD-HHMMSS-{en|fa}.md`).
+
+### Web UI & REST API (Phase 2)
+
+```bash
+# Terminal 1: PostgreSQL + Axum REST API (http://127.0.0.1:8080)
+docker compose up -d
+cargo run -p index-pilot-api
+
+# Terminal 2: Qwik RTL Web UI (http://localhost:5173)
+cd web
+npm install
+npm run dev
+```
 
 ## TUI Keybindings
 
@@ -94,6 +108,11 @@ OPENAI_MODEL=gpt-4o-mini
 
 # HTTP timeout for LLM requests in seconds
 LLM_TIMEOUT_SECS=60
+
+# HTTP API server settings (crates/api)
+API_HOST=127.0.0.1
+API_PORT=8080
+CORS_ORIGINS=http://localhost:5173
 ```
 
 - `LLM_PROVIDER=auto` tries local Ollama (`/api/generate` in JSON mode) first and falls back to the OpenAI-compatible `/chat/completions` endpoint if `OPENAI_API_KEY` is configured.
@@ -121,9 +140,10 @@ cargo test -p index-pilot-core --test postgres_integration -- --ignored --nocapt
 docker compose down
 ```
 
-Formatting and lint checks:
+Formatting, lint, and Web UI checks:
 
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
+cd web && npm run check
 ```
