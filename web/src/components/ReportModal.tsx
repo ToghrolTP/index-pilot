@@ -1,6 +1,8 @@
-import { component$, useVisibleTask$, type PropFunction } from '@builder.io/qwik';
+import { component$, useSignal, useVisibleTask$, type PropFunction } from '@builder.io/qwik';
+import type { MdDialog } from '@material/web/dialog/dialog.js';
 import type { UiMessages } from '../lib/i18n';
 import type { NoticeState, ReportResponse } from '../lib/types';
+import { Icon } from './Icon';
 
 export interface ReportModalProps {
   t: UiMessages;
@@ -13,57 +15,88 @@ export interface ReportModalProps {
 
 export const ReportModal = component$<ReportModalProps>((props) => {
   const { t, report, notice, onCopy$, onDismissNotice$, onClose$ } = props;
+  const dialogRef = useSignal<MdDialog>();
+  const justCopied = useSignal(false);
 
-  useVisibleTask$(({ track, cleanup }) => {
+  useVisibleTask$(({ track }) => {
     const activeReport = track(() => props.report);
-    if (!activeReport) {
+    const dialog = dialogRef.value;
+    if (!dialog) {
       return;
     }
 
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        void onClose$();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    cleanup(() => window.removeEventListener('keydown', onKeyDown));
+    if (activeReport && !dialog.open) {
+      dialog.open = true;
+    } else if (!activeReport && dialog.open) {
+      dialog.open = false;
+    }
   });
 
-  if (!report) {
-    return null;
-  }
-
   return (
-    <div
-      class="g-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.reportModalTitle}
-      onClick$={(ev, el) => {
-        if (ev.target === el) {
+    <md-dialog
+      ref={dialogRef}
+      class="m3-report-dialog"
+      aria-labelledby="report-dialog-title"
+      onClosed$={() => {
+        if (props.report) {
           void onClose$();
         }
       }}
     >
-      <div class="g-modal">
-        <div class="g-card-header" style="margin-bottom: 0;">
-          <div class="g-topbar-group">
-            <h2 class="g-card-title">{t.reportModalTitle}</h2>
-            <span class="g-label g-label-info ltr-isolate mono">{report.filename}</span>
+      <Icon name="file-text" slot="icon" filled />
+
+      <div slot="headline" id="report-dialog-title" class="m3-report-headline">
+        <span>{t.reportModalTitle}</span>
+        {report && (
+          <span class="m3-tonal-pill is-primary md-typescale-label-small ltr-isolate mono">
+            {report.filename}
+          </span>
+        )}
+      </div>
+
+      <div slot="content" class="m3-report-content">
+        {notice && (
+          <div
+            class={`m3-banner ${notice.tone === 'danger' ? 'is-error' : 'is-success'}`}
+            role="status"
+          >
+            <span class="md-typescale-body-medium">{notice.message}</span>
+            <md-text-button onClick$={() => onDismissNotice$()}>
+              {t.dismissNotice}
+            </md-text-button>
           </div>
+        )}
 
-          <div class="g-topbar-group">
-            <button
-              type="button"
-              class="g-btn g-btn-m g-btn-normal"
-              onClick$={() => onCopy$(report.markdown)}
+        {report && (
+          <pre class="m3-code-block m3-markdown-pre" dir="auto">
+            <code>{report.markdown}</code>
+          </pre>
+        )}
+      </div>
+
+      <div slot="actions" class="m3-dialog-actions-end">
+        <md-text-button onClick$={() => onClose$()}>
+          <Icon name="x" slot="icon" />
+          {t.closeBtn}
+        </md-text-button>
+
+        {report && (
+          <>
+            <md-filled-tonal-button
+              onClick$={async () => {
+                await onCopy$(report.markdown);
+                justCopied.value = true;
+                setTimeout(() => {
+                  justCopied.value = false;
+                }, 1600);
+              }}
             >
-              {t.copyBtn}
-            </button>
+              <Icon name={justCopied.value ? 'check' : 'copy'} slot="icon" />
+              {justCopied.value ? t.copiedShort : t.copyBtn}
+            </md-filled-tonal-button>
 
-            <button
-              type="button"
-              class="g-btn g-btn-m g-btn-action"
+            <md-filled-button
+              autofocus
               onClick$={() => {
                 const blob = new Blob([report.markdown], {
                   type: 'text/markdown;charset=utf-8',
@@ -78,38 +111,12 @@ export const ReportModal = component$<ReportModalProps>((props) => {
                 URL.revokeObjectURL(url);
               }}
             >
+              <Icon name="download-simple" slot="icon" />
               {t.downloadMd}
-            </button>
-
-            <button
-              type="button"
-              class="g-btn g-btn-m g-btn-outlined"
-              onClick$={() => onClose$()}
-            >
-              {t.closeBtn}
-            </button>
-          </div>
-        </div>
-
-        {notice && (
-          <div class={`g-alert g-alert-${notice.tone}`} role="status">
-            <span>{notice.message}</span>
-            <button
-              type="button"
-              class="g-btn g-btn-m g-btn-outlined"
-              onClick$={() => onDismissNotice$()}
-            >
-              {t.dismissNotice}
-            </button>
-          </div>
+            </md-filled-button>
+          </>
         )}
-
-        <div class="g-modal-body">
-          <pre class="g-code-block" style="white-space: pre-wrap;">
-            <code>{report.markdown}</code>
-          </pre>
-        </div>
       </div>
-    </div>
+    </md-dialog>
   );
 });

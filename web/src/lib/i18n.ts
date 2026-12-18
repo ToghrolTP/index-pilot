@@ -28,6 +28,10 @@ export interface UiMessages {
   seedingDb: string;
   rollback: string;
   rollingBack: string;
+  presetsTab: string;
+  schemaTab: string;
+  toggleThemeToLight: string;
+  toggleThemeToDark: string;
   presetsHeading: string;
   presetsEmpty: string;
   schemaHeading: string;
@@ -37,6 +41,11 @@ export interface UiMessages {
   primaryKeyBadge: string;
   optimizerIndexBadge: string;
   sqlEditorHeading: string;
+  sqlReadOnlyBadge: string;
+  linesUnit: string;
+  charsUnit: string;
+  copySqlBtn: string;
+  copiedShort: string;
   shortcutAnalyze: string;
   analyzeBtn: string;
   analyzingBtn: string;
@@ -45,6 +54,14 @@ export interface UiMessages {
   exportBtn: string;
   exportingBtn: string;
   dismissNotice: string;
+  emptyBenchTitle: string;
+  emptyBenchBody: string;
+  tablesUnit: string;
+  readyDatasetSummary: string;
+  emptyDatasetPrompt: string;
+  stepAnalyze: string;
+  stepBenchmark: string;
+  stepExport: string;
   analysisHeading: string;
   analysisEmpty: string;
   analysisLangMismatchHint: string;
@@ -58,8 +75,10 @@ export interface UiMessages {
   benchmarkHeading: string;
   baselineHeading: string;
   benchmarkEmpty: string;
+  tableCaption: string;
   speedupKpi: string;
   latencyReductionKpi: string;
+  costReductionKpi: string;
   readReductionKpi: string;
   metricCol: string;
   beforeCol: string;
@@ -84,38 +103,95 @@ export interface UiMessages {
   rollbackSuccessPrefix: string;
   clipboardUnavailable: string;
   errorPrefix: string;
+  noDataPlaceholder: string;
+  navWorkbench: string;
+  navPresets: string;
+  navSchema: string;
+  navAriaLabel: string;
+  themeStudioBtn: string;
+  themeStudioTitle: string;
+  themeStudioSubtitle: string;
+  themeSeedLabel: string;
+  themeCustomColorLabel: string;
+  themeModeLabel: string;
+  themeModeSystem: string;
+  themeModeLight: string;
+  themeModeDark: string;
+  themeVariantLabel: string;
+  themeVariantTonalSpot: string;
+  themeVariantExpressive: string;
+  themeVariantVibrant: string;
+  themeVariantFidelity: string;
+  themeVariantNeutral: string;
+  themeVariantMonochrome: string;
+  themeContrastLabel: string;
+  themeContrastStandard: string;
+  themeContrastMedium: string;
+  themeContrastHigh: string;
+  themePreviewLabel: string;
+  themeResetBtn: string;
+  themeRolePrimary: string;
+  themeRoleSecondary: string;
+  themeRoleTertiary: string;
+  themeRoleSurface: string;
+  themeRoleSuccess: string;
+  themeRoleError: string;
+  seedCobalt: string;
+  seedIndigo: string;
+  seedTeal: string;
+  seedEmerald: string;
+  seedTerracotta: string;
+  seedOchre: string;
 }
 
 export const MESSAGES: Record<Lang, UiMessages> = {
   fa: {
     appTitle: 'Index Pilot',
     appSubtitle: 'بهینه‌ساز هوشمند کوئری و ایندکس PostgreSQL',
-    dbLabel: 'DB',
+    dbLabel: 'PostgreSQL',
     dbConnected: 'متصل',
     dbDisconnected: 'قطع',
-    dbRefreshHint: 'برای بروزرسانی وضعیت و اسکیما کلیک کنید',
+    dbRefreshHint: 'بروزرسانی وضعیت اتصال و ساختار جداول',
     llmLabel: 'LLM',
-    seedDb: 'بارگذاری داده نمونه',
+    seedDb: 'داده نمونه',
     seedingDb: 'در حال بارگذاری...',
-    rollback: 'حذف ایندکس‌های بهینه‌ساز',
+    rollback: 'حذف ایندکس‌ها',
     rollingBack: 'در حال حذف...',
+    presetsTab: 'کوئری‌های نمونه',
+    schemaTab: 'جداول و اسکیما',
+    toggleThemeToLight: 'تغییر به تم روشن',
+    toggleThemeToDark: 'تغییر به تم تیره',
     presetsHeading: 'کوئری‌های نمونه (کند)',
     presetsEmpty: 'هنوز کوئری نمونه‌ای دریافت نشده است.',
     schemaHeading: 'ساختار جداول (Schema)',
-    schemaEmpty: 'جدولی در اسکیمای public نیست. «بارگذاری داده نمونه» را اجرا کنید.',
+    schemaEmpty: 'جدولی در اسکیمای public نیست. «داده نمونه» را اجرا کنید.',
     columnsLabel: 'ستون‌ها',
     indexesLabel: 'ایندکس‌ها',
     primaryKeyBadge: 'PK',
     optimizerIndexBadge: 'بهینه‌ساز',
-    sqlEditorHeading: 'ویرایشگر کوئری SQL (فقط SELECT)',
+    sqlEditorHeading: 'ویرایشگر کوئری SQL',
+    sqlReadOnlyBadge: 'فقط SELECT',
+    linesUnit: 'خط',
+    charsUnit: 'کاراکتر',
+    copySqlBtn: 'کپی SQL',
+    copiedShort: 'کپی شد',
     shortcutAnalyze: 'Ctrl+Enter',
     analyzeBtn: 'تحلیل کوئری',
     analyzingBtn: 'در حال تحلیل...',
     benchmarkBtn: 'اعمال و بنچمارک',
     benchmarkingBtn: 'در حال بنچمارک...',
-    exportBtn: 'خروجی Markdown',
+    exportBtn: 'گزارش Markdown',
     exportingBtn: 'در حال تولید گزارش...',
     dismissNotice: 'بستن',
+    emptyBenchTitle: 'آماده اجرای EXPLAIN ANALYZE',
+    emptyBenchBody:
+      'یک کوئری نمونه انتخاب کنید یا کوئری SELECT خود را ویرایش کرده و «تحلیل کوئری» را بزنید.',
+    tablesUnit: 'جدول',
+    readyDatasetSummary: 'پایگاه‌داده آماده بنچمارک',
+    emptyDatasetPrompt: 'هنوز جدولی در اسکیمای public ایجاد نشده است.',
+    stepAnalyze: 'تحلیل EXPLAIN و پیشنهاد ایندکس',
+    stepBenchmark: 'اعمال idx_opt_* و بنچمارک',
+    stepExport: 'خروجی گزارش Markdown',
     analysisHeading: 'تحلیل هوش مصنوعی و ایندکس‌های پیشنهادی',
     analysisEmpty: 'یک کوئری SELECT وارد کرده و «تحلیل کوئری» را بزنید.',
     analysisLangMismatchHint:
@@ -129,9 +205,12 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     copiedNotice: 'متن در کلیپ‌بورد کپی شد.',
     benchmarkHeading: 'مقایسه عملکرد قبل و بعد از ایندکس',
     baselineHeading: 'شاخص‌های اجرای پایه (قبل از ایندکس)',
-    benchmarkEmpty: 'پس از تحلیل، «اعمال و بنچمارک» را برای اندازه‌گیری سرعت قبل و بعد اجرا کنید.',
+    benchmarkEmpty:
+      'پس از تحلیل، «اعمال و بنچمارک» را برای اندازه‌گیری سرعت قبل و بعد اجرا کنید.',
+    tableCaption: 'جدول مقایسه شاخص‌های اجرای PostgreSQL قبل و بعد از ایندکس‌گذاری',
     speedupKpi: 'افزایش سرعت اجرا',
     latencyReductionKpi: 'کاهش زمان اجرا',
+    costReductionKpi: 'کاهش هزینه پلن',
     readReductionKpi: 'کاهش خواندن دیسک',
     metricCol: 'شاخص',
     beforeCol: 'قبل',
@@ -156,19 +235,62 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     rollbackSuccessPrefix: 'ایندکس‌های حذف‌شده',
     clipboardUnavailable: 'دسترسی به کلیپ‌بورد در دسترس نیست.',
     errorPrefix: 'خطا',
+    noDataPlaceholder: '--',
+    navWorkbench: 'میز کار',
+    navPresets: 'نمونه‌ها',
+    navSchema: 'اسکیما',
+    navAriaLabel: 'ناوبری اصلی',
+    themeStudioBtn: 'استودیوی رنگ Material 3',
+    themeStudioTitle: 'استودیوی رنگ پویا (Material 3)',
+    themeStudioSubtitle: 'محاسبه زنده ۴۹ نقش رنگی در فضای HCT با پشتیبانی کنتراست',
+    themeSeedLabel: 'رنگ پایه (Seed Color)',
+    themeCustomColorLabel: 'انتخاب رنگ دلخواه',
+    themeModeLabel: 'حالت روشنایی',
+    themeModeSystem: 'سیستم',
+    themeModeLight: 'روشن',
+    themeModeDark: 'تیره',
+    themeVariantLabel: 'الگوریتم پالت پویا',
+    themeVariantTonalSpot: 'Tonal Spot',
+    themeVariantExpressive: 'Expressive',
+    themeVariantVibrant: 'Vibrant',
+    themeVariantFidelity: 'Fidelity',
+    themeVariantNeutral: 'Neutral',
+    themeVariantMonochrome: 'Monochrome',
+    themeContrastLabel: 'سطح کنتراست دسترس‌پذیری',
+    themeContrastStandard: 'استاندارد (AA)',
+    themeContrastMedium: 'متوسط',
+    themeContrastHigh: 'بالا (AAA)',
+    themePreviewLabel: 'پیش‌نمایش نقش‌های رنگی فعال',
+    themeResetBtn: 'بازنشانی پیش‌فرض',
+    themeRolePrimary: 'Primary',
+    themeRoleSecondary: 'Secondary',
+    themeRoleTertiary: 'Tertiary',
+    themeRoleSurface: 'Surface',
+    themeRoleSuccess: 'Harmonized',
+    themeRoleError: 'Error',
+    seedCobalt: 'کبالت',
+    seedIndigo: 'نیلی',
+    seedTeal: 'سبزآبی',
+    seedEmerald: 'زمردی',
+    seedTerracotta: 'سفالی',
+    seedOchre: 'کهربایی',
   },
   en: {
     appTitle: 'Index Pilot',
     appSubtitle: 'AI PostgreSQL Query Optimizer & Index Advisor',
-    dbLabel: 'DB',
+    dbLabel: 'PostgreSQL',
     dbConnected: 'Connected',
     dbDisconnected: 'Disconnected',
-    dbRefreshHint: 'Click to refresh health and schema',
+    dbRefreshHint: 'Refresh database health and schema',
     llmLabel: 'LLM',
     seedDb: 'Seed DB',
     seedingDb: 'Seeding...',
-    rollback: 'Rollback idx_opt_*',
+    rollback: 'Rollback',
     rollingBack: 'Rolling back...',
+    presetsTab: 'Presets',
+    schemaTab: 'Schema',
+    toggleThemeToLight: 'Switch to light theme',
+    toggleThemeToDark: 'Switch to dark theme',
     presetsHeading: 'Slow Preset Queries',
     presetsEmpty: 'No preset queries loaded.',
     schemaHeading: 'Schema Explorer',
@@ -177,7 +299,12 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     indexesLabel: 'Indexes',
     primaryKeyBadge: 'PK',
     optimizerIndexBadge: 'Optimizer',
-    sqlEditorHeading: 'SQL Query Editor (Read-Only SELECT)',
+    sqlEditorHeading: 'SQL Query Editor',
+    sqlReadOnlyBadge: 'Read-only SELECT',
+    linesUnit: 'lines',
+    charsUnit: 'chars',
+    copySqlBtn: 'Copy SQL',
+    copiedShort: 'Copied',
     shortcutAnalyze: 'Ctrl+Enter',
     analyzeBtn: 'Analyze Query',
     analyzingBtn: 'Analyzing...',
@@ -186,6 +313,15 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     exportBtn: 'Export Markdown',
     exportingBtn: 'Generating Report...',
     dismissNotice: 'Dismiss',
+    emptyBenchTitle: 'Ready for EXPLAIN ANALYZE',
+    emptyBenchBody:
+      'Pick a slow preset from the supporting pane or edit the SELECT query above, then run Analyze Query.',
+    tablesUnit: 'tables',
+    readyDatasetSummary: 'Dataset ready',
+    emptyDatasetPrompt: 'No tables found in public schema yet.',
+    stepAnalyze: 'EXPLAIN & AI Index Advice',
+    stepBenchmark: 'Apply idx_opt_* & Benchmark',
+    stepExport: 'Export Markdown Report',
     analysisHeading: 'AI Diagnosis & Index Suggestions',
     analysisEmpty: 'Select a preset or write a SELECT query, then click Analyze Query.',
     analysisLangMismatchHint:
@@ -199,9 +335,12 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     copiedNotice: 'Copied to clipboard.',
     benchmarkHeading: 'Before vs. After Benchmark',
     baselineHeading: 'Baseline Execution Metrics',
-    benchmarkEmpty: 'Run Apply & Benchmark after analyzing to measure Before vs. After speedup.',
+    benchmarkEmpty:
+      'Run Apply & Benchmark after analyzing to measure Before vs. After speedup.',
+    tableCaption: 'PostgreSQL execution metrics comparison before and after index optimization',
     speedupKpi: 'Execution Speedup',
     latencyReductionKpi: 'Execution Time Drop',
+    costReductionKpi: 'Planner Cost Drop',
     readReductionKpi: 'Disk Read Reduction',
     metricCol: 'Metric',
     beforeCol: 'Before',
@@ -226,6 +365,45 @@ export const MESSAGES: Record<Lang, UiMessages> = {
     rollbackSuccessPrefix: 'Dropped optimizer indexes',
     clipboardUnavailable: 'Clipboard API unavailable',
     errorPrefix: 'Error',
+    noDataPlaceholder: '--',
+    navWorkbench: 'Workbench',
+    navPresets: 'Presets',
+    navSchema: 'Schema',
+    navAriaLabel: 'Primary navigation',
+    themeStudioBtn: 'Material 3 Theme Studio',
+    themeStudioTitle: 'Material 3 Dynamic Color Studio',
+    themeStudioSubtitle: 'Live HCT algorithmic generation of 49 M3 roles & contrast levels',
+    themeSeedLabel: 'Seed Color (HCT Source)',
+    themeCustomColorLabel: 'Custom Hex Color',
+    themeModeLabel: 'Color Polarity',
+    themeModeSystem: 'System',
+    themeModeLight: 'Light',
+    themeModeDark: 'Dark',
+    themeVariantLabel: 'Dynamic Scheme Variant',
+    themeVariantTonalSpot: 'Tonal Spot',
+    themeVariantExpressive: 'Expressive',
+    themeVariantVibrant: 'Vibrant',
+    themeVariantFidelity: 'Fidelity',
+    themeVariantNeutral: 'Neutral',
+    themeVariantMonochrome: 'Monochrome',
+    themeContrastLabel: 'Accessibility Contrast',
+    themeContrastStandard: 'Standard (AA)',
+    themeContrastMedium: 'Medium',
+    themeContrastHigh: 'High (AAA)',
+    themePreviewLabel: 'Active Tonal Roles Preview',
+    themeResetBtn: 'Reset Defaults',
+    themeRolePrimary: 'Primary',
+    themeRoleSecondary: 'Secondary',
+    themeRoleTertiary: 'Tertiary',
+    themeRoleSurface: 'Surface',
+    themeRoleSuccess: 'Harmonized',
+    themeRoleError: 'Error',
+    seedCobalt: 'Cobalt',
+    seedIndigo: 'Indigo',
+    seedTeal: 'Teal',
+    seedEmerald: 'Emerald',
+    seedTerracotta: 'Terracotta',
+    seedOchre: 'Ochre',
   },
 };
 
