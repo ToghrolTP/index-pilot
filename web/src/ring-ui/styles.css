@@ -1,0 +1,643 @@
+/*
+ * Framework-free CSS implementations of core JetBrains Ring UI components,
+ * using the standardized --space-1..--space-6 (4px/8px grid) scale.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--ring-secondary-background-color);
+  color: var(--ring-text-color);
+  font-family: var(--ring-font-family);
+  font-size: var(--ring-font-size);
+  line-height: var(--ring-line-height);
+}
+
+:root[lang='fa'] body {
+  font-family: var(--ring-font-family-fa);
+}
+
+p {
+  margin: 0;
+}
+
+.ring-mono {
+  font-family: var(--ring-font-family-monospace);
+}
+
+.ring-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.ring-muted {
+  color: var(--ring-secondary-color);
+}
+
+.ring-text-small {
+  font-size: var(--ring-font-size-smaller);
+  line-height: var(--ring-line-height-lowest);
+}
+
+/* Headings */
+.ring-h1 {
+  margin: 0;
+  color: var(--ring-heading-color);
+  font-size: 20px;
+  font-weight: var(--ring-font-weight-bold);
+  line-height: 24px;
+}
+
+.ring-h2 {
+  margin: 0;
+  color: var(--ring-heading-color);
+  font-size: var(--ring-font-size-larger);
+  font-weight: var(--ring-font-weight-bold);
+  line-height: 22px;
+}
+
+.ring-h4 {
+  margin: 0;
+  color: var(--ring-secondary-color);
+  font-size: var(--ring-font-size-smaller);
+  font-weight: var(--ring-font-weight-medium);
+  letter-spacing: 0.04em;
+  line-height: var(--ring-line-height-lower);
+  text-transform: uppercase;
+}
+
+:root[lang='fa'] .ring-h4 {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Header */
+.ring-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  border-bottom: 1px solid var(--ring-line-color);
+  background-color: var(--ring-navigation-background-color);
+  color: var(--ring-text-color);
+}
+
+.ring-header-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Island (Card) */
+.ring-island {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ring-line-color);
+  border-radius: var(--ring-border-radius-large);
+  background-color: var(--ring-content-background-color);
+  box-shadow: 0 1px 4px var(--ring-popup-shadow-color);
+}
+
+.ring-island-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--ring-line-color);
+}
+
+.ring-island-content {
+  padding: var(--space-4);
+}
+
+.ring-island-content.is-flush {
+  padding: 0;
+}
+
+/* Button */
+.ring-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--ring-border-radius);
+  outline: 0;
+  background-color: var(--ring-content-background-color);
+  color: var(--ring-text-color);
+  box-shadow: inset 0 0 0 1px var(--ring-borders-color);
+  font: inherit;
+  font-size: var(--ring-font-size);
+  line-height: var(--ring-line-height);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--ring-fast-ease),
+    background-color var(--ring-fast-ease),
+    box-shadow var(--ring-fast-ease);
+}
+
+.ring-btn:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--ring-border-accent-color);
+  transition: none;
+}
+
+.ring-btn:active:not(:disabled) {
+  background-color: var(--ring-hover-background-color);
+  box-shadow: inset 0 0 0 1px var(--ring-border-accent-color);
+}
+
+.ring-btn:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--ring-border-hover-color),
+    0 0 0 2px var(--ring-border-hover-color);
+}
+
+.ring-btn:disabled {
+  background-color: var(--ring-disabled-background-color);
+  color: var(--ring-disabled-color);
+  box-shadow: inset 0 0 0 1px var(--ring-border-disabled-color);
+  cursor: default;
+}
+
+.ring-btn-s {
+  height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--ring-font-size-smaller);
+  line-height: var(--ring-line-height-lowest);
+}
+
+.ring-btn-l {
+  height: 36px;
+  padding: 0 var(--space-5);
+}
+
+.ring-btn-primary {
+  background-color: var(--ring-main-color);
+  color: var(--ring-primary-fg);
+  box-shadow: none;
+}
+
+.ring-btn-primary:hover:not(:disabled) {
+  background-color: var(--ring-main-hover-color);
+  box-shadow: none;
+}
+
+.ring-btn-primary:active:not(:disabled) {
+  background-color: var(--ring-main-color);
+  box-shadow: inset 0 0 0 1px var(--ring-button-primary-border-color);
+}
+
+.ring-btn-primary:disabled {
+  background-color: var(--ring-border-hover-color);
+  color: var(--ring-primary-fg);
+  box-shadow: none;
+  opacity: 0.72;
+}
+
+.ring-btn-danger {
+  color: var(--ring-error-color);
+}
+
+.ring-btn-danger:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--ring-main-error-hover-color);
+}
+
+/* ButtonGroup */
+.ring-btn-group {
+  display: inline-flex;
+  border: 1px solid var(--ring-borders-color);
+  border-radius: var(--ring-border-radius);
+  overflow: hidden;
+}
+
+.ring-btn-group > button {
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background-color: var(--ring-content-background-color);
+  color: var(--ring-text-color);
+  font: inherit;
+  font-size: var(--ring-font-size-smaller);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ring-btn-group > button + button {
+  border-inline-start: 1px solid var(--ring-borders-color);
+}
+
+.ring-btn-group > button:hover:not(.is-active) {
+  background-color: var(--ring-hover-background-color);
+}
+
+.ring-btn-group > button.is-active {
+  background-color: var(--ring-selected-background-color);
+  color: var(--ring-selected-accent-text-color);
+  font-weight: var(--ring-font-weight-medium);
+}
+
+.ring-btn-group > button:focus-visible {
+  outline: 2px solid var(--ring-border-accent-color);
+  outline-offset: -2px;
+}
+
+/* Tabs */
+.ring-tabs {
+  display: flex;
+  gap: var(--space-5);
+  padding-inline: var(--space-4);
+  box-shadow: inset 0 -1px 0 0 var(--ring-line-color);
+}
+
+.ring-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border: 0;
+  background: none;
+  color: var(--ring-secondary-color);
+  font: inherit;
+  line-height: var(--ring-line-height);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ring-tab:hover {
+  color: var(--ring-link-hover-color);
+  box-shadow: inset 0 -1px 0 0 var(--ring-link-hover-color);
+}
+
+.ring-tab.is-selected {
+  color: var(--ring-active-text-color);
+  font-weight: var(--ring-font-weight-bold);
+  box-shadow: inset 0 -2px 0 0 var(--ring-text-color);
+}
+
+.ring-tab:focus-visible {
+  outline: none;
+  color: var(--ring-main-color);
+  box-shadow: inset 0 -2px 0 0 var(--ring-main-color);
+}
+
+.ring-tab-counter {
+  color: var(--ring-secondary-color);
+  font-size: var(--ring-font-size-smaller);
+  font-weight: normal;
+  font-variant-numeric: var(--ring-font-variant-numeric);
+}
+
+/* List */
+.ring-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+}
+
+.ring-list-item {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--ring-border-radius);
+  background: transparent;
+  color: var(--ring-text-color);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--ring-fast-ease);
+}
+
+.ring-list-item:hover:not(:disabled) {
+  background-color: var(--ring-hover-background-color);
+}
+
+.ring-list-item.is-selected {
+  background-color: var(--ring-selected-background-color);
+}
+
+.ring-list-item:disabled {
+  color: var(--ring-disabled-color);
+  cursor: default;
+}
+
+.ring-list-item:focus-visible {
+  outline: 2px solid var(--ring-border-accent-color);
+  outline-offset: -2px;
+}
+
+/* Tag */
+.ring-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--ring-tag-background-color);
+  color: var(--ring-text-color);
+  font-size: var(--ring-font-size-smaller);
+  line-height: var(--ring-line-height);
+  white-space: nowrap;
+}
+
+.ring-tag-interactive {
+  cursor: pointer;
+  transition: background-color var(--ring-fast-ease);
+}
+
+.ring-tag-interactive:hover {
+  background-color: var(--ring-tag-hover-background-color);
+}
+
+.ring-tag-interactive:focus-visible {
+  outline: 2px solid var(--ring-border-accent-color);
+  outline-offset: 1px;
+}
+
+.ring-tag-main {
+  background-color: var(--ring-hover-background-color);
+  color: var(--ring-link-color);
+}
+
+.ring-tag-success {
+  background-color: var(--ring-added-subtle-background-color);
+  color: var(--ring-success-color);
+}
+
+.ring-tag-error {
+  background-color: var(--ring-removed-subtle-background-color);
+  color: var(--ring-error-tag-text-color);
+}
+
+.ring-tag-warning {
+  background-color: var(--ring-warning-subtle-background-color);
+  color: var(--ring-warning-color);
+}
+
+.ring-tag-purple {
+  background-color: var(--ring-purple-subtle-background-color);
+  color: var(--ring-purple-text-color);
+}
+
+.ring-tag-outline {
+  box-shadow: inset 0 0 0 1px var(--ring-line-color);
+  background-color: var(--ring-grey-container-light-color);
+}
+
+/* Input & Code */
+.ring-input {
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--ring-borders-color);
+  border-radius: var(--ring-border-radius);
+  outline: none;
+  background-color: var(--ring-code-background-color);
+  color: var(--ring-code-color);
+  caret-color: var(--ring-main-color);
+  font-family: var(--ring-font-family-monospace);
+  font-size: 13px;
+  line-height: 1.55;
+  transition:
+    border-color var(--ring-fast-ease),
+    box-shadow var(--ring-fast-ease);
+}
+
+.ring-input:hover {
+  border-color: var(--ring-border-hover-color);
+}
+
+.ring-input:focus-visible {
+  border-color: var(--ring-main-color);
+  box-shadow: 0 0 0 2px var(--ring-border-hover-color);
+}
+
+.ring-code {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--ring-line-color);
+  border-radius: var(--ring-border-radius);
+  background-color: var(--ring-code-background-color);
+  color: var(--ring-code-color);
+  font-family: var(--ring-font-family-monospace);
+  font-size: var(--ring-font-size-smaller);
+  line-height: var(--ring-line-height-lower);
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+/* Table */
+.ring-table-wrap {
+  overflow-x: auto;
+  font-variant-numeric: var(--ring-font-variant-numeric);
+}
+
+.ring-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+}
+
+.ring-table thead th,
+.ring-table tbody th,
+.ring-table tbody td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--ring-line-color);
+  text-align: start;
+}
+
+.ring-table thead th {
+  color: var(--ring-secondary-color);
+  font-size: var(--ring-font-size-smaller);
+  font-weight: normal;
+  line-height: var(--ring-line-height-lowest);
+  white-space: nowrap;
+}
+
+.ring-table tbody th,
+.ring-table tbody td {
+  font-size: var(--ring-font-size);
+  font-weight: normal;
+}
+
+.ring-table tbody tr:last-child th,
+.ring-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ring-table tbody tr:hover {
+  background-color: var(--ring-hover-background-color);
+}
+
+/* ProgressBar */
+.ring-progress {
+  position: relative;
+  overflow: hidden;
+  height: var(--space-1);
+  border-radius: 999px;
+  background-color: var(--ring-progress-bar-background-color);
+}
+
+.ring-progress.is-global {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  border-radius: var(--ring-border-radius-large) var(--ring-border-radius-large) 0 0;
+  background-color: transparent;
+}
+
+.ring-progress-line {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--ring-main-color);
+  transition: width 0.35s ease;
+}
+
+.ring-progress-line.is-error {
+  background-color: var(--ring-main-error-color);
+}
+
+.ring-progress-line.is-success {
+  background-color: var(--ring-main-success-color);
+}
+
+.ring-progress-line.is-indeterminate {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 35%;
+  animation: ring-progress-slide-ltr 1.4s ease-in-out infinite;
+}
+
+:root[dir='rtl'] .ring-progress-line.is-indeterminate {
+  animation-name: ring-progress-slide-rtl;
+}
+
+@keyframes ring-progress-slide-ltr {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(286%);
+  }
+}
+
+@keyframes ring-progress-slide-rtl {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(-286%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ring-progress-line.is-indeterminate {
+    width: 100%;
+    transform: none;
+    opacity: 0.55;
+    animation: none;
+  }
+  .ring-btn,
+  .ring-input,
+  .ring-list-item,
+  .ring-progress-line,
+  .ring-tag-interactive {
+    transition: none;
+  }
+}
+
+/* Banner */
+.ring-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--ring-borders-color);
+  border-radius: var(--ring-border-radius-large);
+  background-color: var(--ring-grey-container-light-color);
+  color: var(--ring-text-color);
+  line-height: var(--ring-line-height);
+}
+
+.ring-banner > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ring-banner.is-info {
+  border-color: var(--ring-border-hover-color);
+  background-color: var(--ring-main-container-light-color);
+}
+
+.ring-banner.is-success {
+  border-color: var(--ring-success-border-color);
+  background-color: var(--ring-success-container-light-color);
+}
+
+.ring-banner.is-warning {
+  border-color: var(--ring-warning-border-color);
+  background-color: var(--ring-warning-container-light-color);
+}
+
+.ring-banner.is-error {
+  border-color: var(--ring-error-border-color);
+  background-color: var(--ring-error-container-light-color);
+}
+
+/* Native Dialog */
+.ring-dialog {
+  width: min(760px, 92vw);
+  max-height: 85vh;
+  padding: 0;
+  border: 1px solid var(--ring-line-color);
+  border-radius: var(--ring-border-radius-large);
+  background-color: var(--ring-content-background-color);
+  color: var(--ring-text-color);
+  box-shadow: var(--ring-dialog-shadow);
+}
+
+.ring-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ring-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.ring-dialog::backdrop {
+  overflow: hidden;
+  background-color: var(--ring-dialog-backdrop-color);
+  overscroll-behavior: contain;
+}
+
+.ring-dialog-body {
+  overflow: auto;
+  padding: var(--space-4) var(--space-5);
+}
+
+.ring-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--ring-popup-border-color);
+}

@@ -1,14 +1,18 @@
 import '@builder.io/qwik/qwikloader.js';
-import '@material/web/typography/md-typescale-styles.css';
-import './lib/material-web';
+import qwikLoader from '@builder.io/qwik/qwikloader.js?raw';
 import { render } from '@builder.io/qwik';
 import { App } from './app';
-import { applyM3ThemeToDocument, loadStoredM3Theme } from './lib/m3-theme';
-import './styles/tokens.css';
-import './styles/workbench.css';
+import './ring-ui/tokens.css';
+import './ring-ui/styles.css';
+import './styles.css';
 
-// Synchronously apply persisted Material 3 HCT color tokens before first paint.
-applyM3ThemeToDocument(loadStoredM3Theme());
+// @builder.io/qwik sets sideEffects: false, so Rollup drops the bare qwikloader import in prod builds.
+if (!document.getElementById('qwikloader')) {
+  const script = document.createElement('script');
+  script.id = 'qwikloader';
+  script.textContent = qwikLoader;
+  document.head.appendChild(script);
+}
 
 const root = document.getElementById('app');
 if (root) {

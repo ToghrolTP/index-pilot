@@ -1,8 +1,6 @@
 import { component$, useSignal, useVisibleTask$, type PropFunction } from '@builder.io/qwik';
-import type { MdDialog } from '@material/web/dialog/dialog.js';
 import type { UiMessages } from '../lib/i18n';
 import type { NoticeState, ReportResponse } from '../lib/types';
-import { Icon } from './Icon';
 
 export interface ReportModalProps {
   t: UiMessages;
@@ -14,109 +12,101 @@ export interface ReportModalProps {
 }
 
 export const ReportModal = component$<ReportModalProps>((props) => {
-  const { t, report, notice, onCopy$, onDismissNotice$, onClose$ } = props;
-  const dialogRef = useSignal<MdDialog>();
-  const justCopied = useSignal(false);
+  const { t, report, notice } = props;
+  const dialogRef = useSignal<HTMLDialogElement>();
+  const copied = useSignal(false);
 
   useVisibleTask$(({ track }) => {
-    const activeReport = track(() => props.report);
+    const active = track(() => props.report);
     const dialog = dialogRef.value;
-    if (!dialog) {
-      return;
-    }
+    if (!dialog) return;
 
-    if (activeReport && !dialog.open) {
-      dialog.open = true;
-    } else if (!activeReport && dialog.open) {
-      dialog.open = false;
+    if (active && !dialog.open) {
+      dialog.showModal();
+    } else if (!active && dialog.open) {
+      dialog.close();
     }
   });
 
   return (
-    <md-dialog
+    <dialog
       ref={dialogRef}
-      class="m3-report-dialog"
+      class="ring-dialog"
       aria-labelledby="report-dialog-title"
-      onClosed$={() => {
+      onClose$={() => {
         if (props.report) {
-          void onClose$();
+          void props.onClose$();
         }
       }}
     >
-      <Icon name="file-text" slot="icon" filled />
-
-      <div slot="headline" id="report-dialog-title" class="m3-report-headline">
-        <span>{t.reportModalTitle}</span>
-        {report && (
-          <span class="m3-tonal-pill is-primary md-typescale-label-small ltr-isolate mono">
-            {report.filename}
-          </span>
-        )}
+      <div class="ring-island-header">
+        <div class="app-row">
+          <h2 id="report-dialog-title" class="ring-h2">
+            {t.reportModalTitle}
+          </h2>
+          {report && <span class="ring-tag ring-tag-main ring-mono ring-ltr">{report.filename}</span>}
+        </div>
       </div>
 
-      <div slot="content" class="m3-report-content">
+      <div class="ring-dialog-body">
         {notice && (
           <div
-            class={`m3-banner ${notice.tone === 'danger' ? 'is-error' : 'is-success'}`}
+            class={`ring-banner app-dialog-banner ${notice.tone === 'danger' ? 'is-error' : 'is-success'}`}
             role="status"
           >
-            <span class="md-typescale-body-medium">{notice.message}</span>
-            <md-text-button onClick$={() => onDismissNotice$()}>
+            <span>{notice.message}</span>
+            <button type="button" class="ring-btn ring-btn-s" onClick$={() => props.onDismissNotice$()}>
               {t.dismissNotice}
-            </md-text-button>
+            </button>
           </div>
         )}
-
         {report && (
-          <pre class="m3-code-block m3-markdown-pre" dir="auto">
+          <pre class="ring-code" dir="auto">
             <code>{report.markdown}</code>
           </pre>
         )}
       </div>
 
-      <div slot="actions" class="m3-dialog-actions-end">
-        <md-text-button onClick$={() => onClose$()}>
-          <Icon name="x" slot="icon" />
+      <div class="ring-panel">
+        <button type="button" class="ring-btn" onClick$={() => props.onClose$()}>
           {t.closeBtn}
-        </md-text-button>
+        </button>
 
         {report && (
           <>
-            <md-filled-tonal-button
+            <button
+              type="button"
+              class="ring-btn"
               onClick$={async () => {
-                await onCopy$(report.markdown);
-                justCopied.value = true;
+                await props.onCopy$(report.markdown);
+                copied.value = true;
                 setTimeout(() => {
-                  justCopied.value = false;
-                }, 1600);
+                  copied.value = false;
+                }, 1500);
               }}
             >
-              <Icon name={justCopied.value ? 'check' : 'copy'} slot="icon" />
-              {justCopied.value ? t.copiedShort : t.copyBtn}
-            </md-filled-tonal-button>
+              {copied.value ? t.copiedShort : t.copyBtn}
+            </button>
 
-            <md-filled-button
-              autofocus
+            <button
+              type="button"
+              class="ring-btn ring-btn-primary"
+              autoFocus
               onClick$={() => {
-                const blob = new Blob([report.markdown], {
-                  type: 'text/markdown;charset=utf-8',
-                });
+                const blob = new Blob([report.markdown], { type: 'text/markdown;charset=utf-8' });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
                 link.href = url;
                 link.download = report.filename;
-                document.body.appendChild(link);
                 link.click();
-                document.body.removeChild(link);
                 URL.revokeObjectURL(url);
               }}
             >
-              <Icon name="download-simple" slot="icon" />
               {t.downloadMd}
-            </md-filled-button>
+            </button>
           </>
         )}
       </div>
-    </md-dialog>
+    </dialog>
   );
 });

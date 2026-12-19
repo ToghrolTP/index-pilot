@@ -1,0 +1,216 @@
+/*
+ * JetBrains Ring UI design tokens (from JetBrains/ring-ui variables.css & variables_dark.css).
+ * Uses CSS color-scheme + light-dark() so light, dark, and system themes all switch cleanly.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --ring-unit: 8px;
+
+  /* Standardized 4px/8px spacing scale */
+  --space-1: 4px;   /* Tight pairs: label + value, title + description */
+  --space-2: 8px;   /* Sibling controls, touch-target gap, compact padding */
+  --space-3: 12px;  /* Sub-cards, table cells, header Y, banners */
+  --space-4: 16px;  /* Card interiors, grids, mobile gutters */
+  --space-5: 24px;  /* Between cards/panes, desktop gutters, dialogs */
+  --space-6: 32px;  /* Bottom page breathing room */
+
+  /* Lines, borders & icons */
+  --ring-line-color: light-dark(#dfe1e5, #43454a);
+  --ring-borders-color: light-dark(#d3d5db, #6f737a);
+  --ring-border-disabled-color: light-dark(#ebecf0, #4e5157);
+  --ring-border-hover-color: light-dark(#a0bdf8, #375fad);
+  --ring-border-accent-color: light-dark(#709cf5, #366acf);
+  --ring-icon-color: light-dark(#6c707e, #9da0a8);
+  --ring-icon-disabled-color: light-dark(#a8adbd, #6f737a);
+  --ring-popup-border-color: light-dark(#dfe1e5, #393b40);
+
+  /* Brand & semantic accents */
+  --ring-main-color: light-dark(#3369d6, #366acf);
+  --ring-main-hover-color: light-dark(#315fbd, #375fad);
+  --ring-button-primary-border-color: light-dark(#2e55a3, #99bbff);
+  --ring-main-success-color: light-dark(#1f8039, #4e8052);
+  --ring-main-error-color: light-dark(#cc3645, #bd5757);
+  --ring-main-error-hover-color: light-dark(#bc303e, #9c4e4e);
+  --ring-main-warning-color: light-dark(#ffaf0f, #d6ae58);
+  --ring-main-purple-color: light-dark(#834df0, #955ae0);
+
+  /* Semantic borders */
+  --ring-success-border-color: light-dark(#89c398, #436946);
+  --ring-error-border-color: light-dark(#f2b6bb, #7a4343);
+  --ring-warning-border-color: light-dark(#fed277, #826a41);
+  --ring-purple-border-color: light-dark(#bfa1f8, #583d7a);
+
+  /* Icons */
+  --ring-icon-success-color: light-dark(#208a3c, #5fad65);
+  --ring-icon-error-color: light-dark(#cc3645, #e37774);
+  --ring-icon-warning-color: light-dark(#df9303, #d6ae58);
+
+  /* Text */
+  --ring-text-color: light-dark(#27282e, #ffffff);
+  --ring-active-text-color: var(--ring-text-color);
+  --ring-heading-color: var(--ring-text-color);
+  --ring-secondary-color: light-dark(#6c707e, #9da0a8);
+  --ring-disabled-color: light-dark(#a8adbd, #6f737a);
+  --ring-white-text-color: #ffffff;
+  --ring-primary-fg: #ffffff;
+  --ring-selected-accent-text-color: var(--ring-link-color);
+  --ring-link-color: light-dark(#315fbd, #99bbff);
+  --ring-link-hover-color: light-dark(#2e55a3, #6b9bfa);
+  --ring-success-color: light-dark(#1f7536, #5fad65);
+  --ring-error-color: light-dark(#cc3645, #e37774);
+  --ring-error-tag-text-color: light-dark(#bc303e, #e37774);
+  --ring-warning-color: light-dark(#9c6100, #f2c55c);
+  --ring-purple-text-color: light-dark(#834df0, #b589ec);
+
+  /* Surfaces & backgrounds */
+  --ring-content-background-color: light-dark(#ffffff, #1e1f22);
+  --ring-popup-background-color: light-dark(#ffffff, #2b2d30);
+  --ring-sidebar-background-color: light-dark(#f7f8fa, #2b2d30);
+  --ring-secondary-background-color: light-dark(#f7f8fa, #2b2d30);
+  --ring-navigation-background-color: light-dark(#ffffff, #1e1f22);
+  --ring-hover-background-color: light-dark(#edf3ff, #212d45);
+  --ring-selected-background-color: light-dark(#d4e2ff, #2e436e);
+  --ring-tag-background-color: light-dark(#ebecf0, #43454a);
+  --ring-tag-hover-background-color: light-dark(#dfe1e5, #4e5157);
+  --ring-disabled-background-color: light-dark(#f7f8fa, #393b40);
+
+  /* Subtle semantic fills & banner containers */
+  --ring-added-subtle-background-color: light-dark(#e6f7e9, #253627);
+  --ring-removed-subtle-background-color: light-dark(#ffebec, #402929);
+  --ring-warning-subtle-background-color: light-dark(#fff6de, #3d3223);
+  --ring-purple-subtle-background-color: light-dark(#faf5ff, #2f2936);
+
+  --ring-main-container-light-color: light-dark(#f5f8fe, #202737);
+  --ring-success-container-light-color: light-dark(#f2fcf3, #222d25);
+  --ring-error-container-light-color: light-dark(#fff2f3, #362627);
+  --ring-warning-container-light-color: light-dark(#fffaeb, #312a23);
+  --ring-grey-container-light-color: light-dark(#f7f8fa, #2b2d30);
+
+  /* Code */
+  --ring-code-background-color: light-dark(#f7f8fa, #1e1f22);
+  --ring-code-color: light-dark(#000000, #bdc0c9);
+
+  /* Shadows & overlays */
+  --ring-popup-shadow-color: light-dark(rgba(0, 28, 54, 0.1), rgba(0, 0, 0, 0.31));
+  --ring-popup-secondary-shadow-color: light-dark(rgba(0, 28, 54, 0.04), rgba(0, 0, 0, 0.37));
+  --ring-popup-shadow:
+    0 2px 8px var(--ring-popup-shadow-color), 0 1px 2px var(--ring-popup-secondary-shadow-color);
+  --ring-dialog-shadow:
+    0 4px 24px var(--ring-popup-shadow-color), 0 2px 6px var(--ring-popup-secondary-shadow-color);
+  --ring-dialog-backdrop-color: light-dark(rgba(0, 0, 0, 0.4), rgba(0, 0, 0, 0.7));
+
+  /* Progress bar */
+  --ring-progress-bar-background-color: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.2));
+
+  /* Metrics, typography & motion */
+  --ring-border-radius-small: 6px;
+  --ring-border-radius: 10px;
+  --ring-border-radius-large: 16px;
+
+  --ring-font-family: system-ui, Arial, sans-serif;
+  --ring-font-family-fa: 'Vazirmatn', system-ui, Arial, sans-serif;
+  --ring-font-family-monospace:
+    'JetBrains Mono', Menlo, 'Bitstream Vera Sans Mono', 'Ubuntu Mono', Consolas, monospace;
+
+  --ring-font-size-larger: 16px;
+  --ring-font-size: 14px;
+  --ring-font-size-smaller: 12px;
+  --ring-line-height-taller: 24px;
+  --ring-line-height: 20px;
+  --ring-line-height-lower: 18px;
+  --ring-line-height-lowest: 16px;
+  --ring-font-weight-medium: 500;
+  --ring-font-weight-bold: 600;
+  --ring-font-variant-numeric: lining-nums tabular-nums slashed-zero;
+
+  --ring-ease: 0.3s ease-out;
+  --ring-fast-ease: 0.15s ease-out;
+}
+
+/* Sync manual <meta name="color-scheme"> overrides into CSS color-scheme. */
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='light']) {
+  color-scheme: light;
+}
+
+/* Default theme: Gruvbox Dark (matches crates/tui/src/theme.rs) */
+:root[data-theme='gruvbox'] {
+  color-scheme: dark;
+
+  --ring-line-color: #504945;
+  --ring-borders-color: #665c54;
+  --ring-border-disabled-color: #3c3836;
+  --ring-border-hover-color: #d65d0e;
+  --ring-border-accent-color: #fe8019;
+  --ring-icon-color: #a89984;
+  --ring-icon-disabled-color: #665c54;
+  --ring-popup-border-color: #504945;
+
+  --ring-main-color: #fe8019;
+  --ring-main-hover-color: #fa9138;
+  --ring-button-primary-border-color: #fabd2f;
+  --ring-primary-fg: #1d2021;
+  --ring-main-success-color: #98971a;
+  --ring-main-error-color: #cc241d;
+  --ring-main-error-hover-color: #fb4934;
+  --ring-main-warning-color: #d79921;
+  --ring-main-purple-color: #b16286;
+
+  --ring-success-border-color: #79740e;
+  --ring-error-border-color: #9d0006;
+  --ring-warning-border-color: #b57614;
+  --ring-purple-border-color: #8f3f71;
+
+  --ring-icon-success-color: #b8bb26;
+  --ring-icon-error-color: #fb4934;
+  --ring-icon-warning-color: #fabd2f;
+
+  --ring-text-color: #ebdbb2;
+  --ring-active-text-color: #fbf1c7;
+  --ring-heading-color: #fbf1c7;
+  --ring-secondary-color: #a89984;
+  --ring-disabled-color: #7c6f64;
+  --ring-link-color: #83a598;
+  --ring-link-hover-color: #a8c7b8;
+  --ring-selected-accent-text-color: #fabd2f;
+  --ring-success-color: #b8bb26;
+  --ring-error-color: #fb4934;
+  --ring-error-tag-text-color: #fb4934;
+  --ring-warning-color: #fabd2f;
+  --ring-purple-text-color: #d3869b;
+
+  --ring-content-background-color: #282828;
+  --ring-popup-background-color: #32302f;
+  --ring-sidebar-background-color: #1d2021;
+  --ring-secondary-background-color: #1d2021;
+  --ring-navigation-background-color: #282828;
+  --ring-hover-background-color: #32302f;
+  --ring-selected-background-color: #504945;
+  --ring-tag-background-color: #3c3836;
+  --ring-tag-hover-background-color: #504945;
+  --ring-disabled-background-color: #32302f;
+
+  --ring-added-subtle-background-color: #2c3323;
+  --ring-removed-subtle-background-color: #351f1e;
+  --ring-warning-subtle-background-color: #3b321f;
+  --ring-purple-subtle-background-color: #342934;
+
+  --ring-main-container-light-color: #2d3533;
+  --ring-success-container-light-color: #2c3323;
+  --ring-error-container-light-color: #351f1e;
+  --ring-warning-container-light-color: #3b321f;
+  --ring-grey-container-light-color: #32302f;
+
+  --ring-code-background-color: #1d2021;
+  --ring-code-color: #ebdbb2;
+
+  --ring-popup-shadow-color: rgba(0, 0, 0, 0.35);
+  --ring-popup-secondary-shadow-color: rgba(0, 0, 0, 0.45);
+  --ring-dialog-backdrop-color: rgba(0, 0, 0, 0.72);
+  --ring-progress-bar-background-color: rgba(235, 219, 178, 0.16);
+}

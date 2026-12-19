@@ -1,7 +1,8 @@
 import { component$, type PropFunction } from '@builder.io/qwik';
 import type { UiMessages } from '../lib/i18n';
 import type { HealthResponse, Lang } from '../lib/types';
-import { Icon } from './Icon';
+
+export type ThemeChoice = 'gruvbox' | 'ring-light' | 'ring-dark';
 
 export interface TopBarProps {
   lang: Lang;
@@ -9,141 +10,122 @@ export interface TopBarProps {
   health: HealthResponse | null;
   optimizerIndexCount: number;
   busyAction: string;
-  renderedScheme: 'light' | 'dark';
-  scrolled: boolean;
+  theme: ThemeChoice;
   onToggleLang$: PropFunction<(nextLang: Lang) => void>;
-  onToggleTheme$: PropFunction<() => void>;
-  onOpenThemeStudio$: PropFunction<() => void>;
+  onSelectTheme$: PropFunction<(nextTheme: ThemeChoice) => void>;
   onRefreshHealth$: PropFunction<() => void>;
   onSeed$: PropFunction<() => void>;
   onRollback$: PropFunction<() => void>;
 }
 
 export const TopBar = component$<TopBarProps>((props) => {
-  const {
-    lang,
-    t,
-    health,
-    optimizerIndexCount,
-    busyAction,
-    renderedScheme,
-    scrolled,
-    onToggleLang$,
-    onToggleTheme$,
-    onOpenThemeStudio$,
-    onRefreshHealth$,
-    onSeed$,
-    onRollback$,
-  } = props;
+  const { t, lang, health, optimizerIndexCount, busyAction, theme } = props;
   const isBusy = busyAction !== 'idle';
   const dbUp = health?.db_connected ?? false;
-  const themeLabel = renderedScheme === 'dark' ? t.toggleThemeToLight : t.toggleThemeToDark;
 
   return (
-    <header class={`m3-top-app-bar ${scrolled ? 'is-scrolled' : ''}`}>
-      <div class="m3-top-app-bar-inner">
-        <div class="m3-top-app-bar-start">
-          <div class="m3-brand">
-            <div class="m3-brand-mark" aria-hidden="true">
-              <Icon name="database" filled />
-            </div>
-            <div class="m3-brand-text">
-              <h1 class="m3-brand-title md-typescale-title-large">{t.appTitle}</h1>
-              <p class="m3-brand-subtitle md-typescale-body-small">{t.appSubtitle}</p>
-            </div>
+    <header class="ring-header">
+      <div class="app-header-inner">
+        <div class="app-header-main">
+        <div class="app-brand">
+          <div class="app-logo" aria-hidden="true">
+            IP
           </div>
+          <div>
+            <h1 class="ring-h1">{t.appTitle}</h1>
+            <p class="app-subtitle">{t.appSubtitle}</p>
+          </div>
+        </div>
 
-          <md-chip-set class="m3-status-chips">
-            <md-assist-chip
-              label={
-                lang === 'fa'
-                  ? `${dbUp ? t.dbConnected : t.dbDisconnected} · ${t.dbLabel}`
-                  : `${t.dbLabel}: ${dbUp ? t.dbConnected : t.dbDisconnected}`
-              }
-              title={t.dbRefreshHint}
-              class={`m3-db-chip ${dbUp ? 'is-up' : 'is-down'}`}
-              onClick$={() => onRefreshHealth$()}
-            >
-              <span
-                slot="icon"
-                class={`m3-status-dot ${dbUp ? 'is-up' : 'is-down'}`}
-                aria-hidden="true"
-              />
-            </md-assist-chip>
-
-            <span class="m3-tonal-pill m3-llm-pill md-typescale-label-medium ltr-isolate mono">
-              {t.llmLabel}: {health?.llm_status ?? t.noDataPlaceholder}
+        <div class="app-header-status">
+          <button
+            type="button"
+            class={`ring-tag ring-tag-interactive ${dbUp ? 'ring-tag-success' : 'ring-tag-error'}`}
+            title={t.dbRefreshHint}
+            onClick$={() => props.onRefreshHealth$()}
+          >
+            <span class={`app-status-dot ${dbUp ? 'is-up' : ''}`} aria-hidden="true" />
+            <span>
+              {dbUp ? t.dbConnected : t.dbDisconnected} · <span class="ring-ltr">{t.dbLabel}</span>
             </span>
-          </md-chip-set>
+          </button>
+
+          <span
+            class="ring-tag ring-tag-outline ring-mono ring-ltr"
+            title={health?.llm_provider ? `LLM provider: ${health.llm_provider}` : undefined}
+          >
+            {t.llmLabel}: {health?.llm_status ?? t.noData}
+          </span>
+        </div>
+      </div>
+
+      <div class="app-header-controls">
+        <div class="ring-header-group app-header-actions">
+          <button type="button" class="ring-btn" disabled={isBusy} onClick$={() => props.onSeed$()}>
+            {busyAction === 'seeding' ? t.seedingDb : t.seedDb}
+          </button>
+
+          <button
+            type="button"
+            class="ring-btn ring-btn-danger"
+            disabled={isBusy}
+            onClick$={() => props.onRollback$()}
+          >
+            {busyAction === 'rolling_back' ? t.rollingBack : t.rollback}
+            {optimizerIndexCount > 0 && ` (${optimizerIndexCount})`}
+          </button>
         </div>
 
-        <div class="m3-top-app-bar-end">
-          <div class="m3-action-group m3-db-actions">
-            <md-filled-tonal-button
-              disabled={isBusy}
-              onClick$={() => onSeed$()}
-            >
-              <Icon name="sparkle" slot="icon" />
-              {busyAction === 'seeding' ? t.seedingDb : t.seedDb}
-            </md-filled-tonal-button>
+        <span class="app-header-divider" aria-hidden="true" />
 
-            <div class="m3-badged-wrap">
-              <md-outlined-button
-                disabled={isBusy}
-                onClick$={() => onRollback$()}
-              >
-                <Icon name="arrow-counter-clockwise" slot="icon" />
-                {busyAction === 'rolling_back' ? t.rollingBack : t.rollback}
-              </md-outlined-button>
-              {optimizerIndexCount > 0 && (
-                <md-badge class="m3-btn-badge" value={String(optimizerIndexCount)} />
-              )}
-            </div>
+        <div class="ring-header-group app-header-prefs">
+          <div class="ring-btn-group" role="group" aria-label={t.themeGroupLabel}>
+            <button
+              type="button"
+              class={theme === 'gruvbox' ? 'is-active' : ''}
+              aria-pressed={theme === 'gruvbox'}
+              onClick$={() => props.onSelectTheme$('gruvbox')}
+            >
+              {t.themeGruvbox}
+            </button>
+            <button
+              type="button"
+              class={theme === 'ring-light' ? 'is-active' : ''}
+              aria-pressed={theme === 'ring-light'}
+              onClick$={() => props.onSelectTheme$('ring-light')}
+            >
+              {t.themeRingLight}
+            </button>
+            <button
+              type="button"
+              class={theme === 'ring-dark' ? 'is-active' : ''}
+              aria-pressed={theme === 'ring-dark'}
+              onClick$={() => props.onSelectTheme$('ring-dark')}
+            >
+              {t.themeRingDark}
+            </button>
           </div>
 
-          <div class="m3-action-group">
-            <md-icon-button
-              title={t.themeStudioBtn}
-              aria-label={t.themeStudioBtn}
-              onClick$={() => onOpenThemeStudio$()}
+          <div class="ring-btn-group" role="group" aria-label="Language">
+            <button
+              type="button"
+              class={lang === 'fa' ? 'is-active' : ''}
+              aria-pressed={lang === 'fa'}
+              onClick$={() => props.onToggleLang$('fa')}
             >
-              <Icon name="palette" />
-            </md-icon-button>
-
-            <md-icon-button
-              title={themeLabel}
-              aria-label={themeLabel}
-              onClick$={() => onToggleTheme$()}
+              فارسی
+            </button>
+            <button
+              type="button"
+              class={lang === 'en' ? 'is-active' : ''}
+              aria-pressed={lang === 'en'}
+              onClick$={() => props.onToggleLang$('en')}
             >
-              <Icon name={renderedScheme === 'dark' ? 'sun' : 'moon'} />
-            </md-icon-button>
-
-            <div class="m3-segmented-btn-group" role="group" aria-label="Language">
-              <button
-                type="button"
-                class={`m3-segmented-item md-typescale-label-large ${lang === 'fa' ? 'is-selected' : ''}`}
-                aria-pressed={lang === 'fa'}
-                onClick$={() => onToggleLang$('fa')}
-              >
-                <md-ripple />
-                <md-focus-ring inward />
-                {lang === 'fa' && <Icon name="check" class="m3-seg-check" />}
-                <span>فارسی</span>
-              </button>
-              <button
-                type="button"
-                class={`m3-segmented-item md-typescale-label-large ${lang === 'en' ? 'is-selected' : ''}`}
-                aria-pressed={lang === 'en'}
-                onClick$={() => onToggleLang$('en')}
-              >
-                <md-ripple />
-                <md-focus-ring inward />
-                {lang === 'en' && <Icon name="check" class="m3-seg-check" />}
-                <span>EN</span>
-              </button>
-            </div>
+              EN
+            </button>
           </div>
         </div>
+      </div>
       </div>
     </header>
   );
