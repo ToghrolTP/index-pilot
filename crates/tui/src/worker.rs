@@ -11,7 +11,6 @@ use index_pilot_core::report::render_markdown_report;
 use index_pilot_core::validator::Validator;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-/// Commands dispatched from the TUI event loop to the async background worker.
 #[derive(Debug)]
 pub enum WorkerCmd {
     ConnectAndRefresh,
@@ -33,7 +32,6 @@ pub enum WorkerCmd {
     },
 }
 
-/// Events streamed back from the async background worker to the TUI.
 #[derive(Debug)]
 pub enum WorkerEvent {
     DbStatus { connected: bool, detail: String },
@@ -47,7 +45,41 @@ pub enum WorkerEvent {
     Error(String),
 }
 
-/// Spawn the background worker task owning Postgres and LLM clients.
+async fn ensure_connected(
+    db: &mut Option<DbClient>,
+    database_url: &str,
+    evt_tx: &UnboundedSender<WorkerEvent>,
+) -> bool {
+    if db.is_some() {
+        return true;
+    }
+    match DbClient::connect(database_url).await {
+        Ok(client) => {
+            *db = Some(client);
+            let _ = evt_tx.send(WorkerEvent::DbStatus {
+                connected: true,
+                detail: "Connected".into(),
+            });
+            true
+        }
+        Err(err) => {
+            let _ = evt_tx.send(WorkerEvent::DbStatus {
+                connected: false,
+                detail: "Disconnected".into(),
+            });
+            let _ = evt_tx.send(WorkerEvent::Error(format!("DB connection failed: {err}")));
+            false
+        }
+    }
+}
+
+async fn refresh_schema(client: &DbClient, evt_tx: &UnboundedSender<WorkerEvent>) {
+    if let Ok(schema) = client.extract_schema().await {
+        let _ = evt_tx.send(WorkerEvent::SchemaLoaded(schema));
+    }
+}
+
+/// Runs Postgres and LLM requests in the background so the TUI stays responsive.
 pub fn spawn_worker(
     config: CoreConfig,
     mut cmd_rx: UnboundedReceiver<WorkerCmd>,
@@ -60,7 +92,7 @@ pub fn spawn_worker(
                 Some(a)
             }
             Err(err) => {
-                let _ = evt_tx.send(WorkerEvent::LlmStatus("misconfigured".to_string()));
+                let _ = evt_tx.send(WorkerEvent::LlmStatus("misconfigured".into()));
                 let _ = evt_tx.send(WorkerEvent::Error(err.to_string()));
                 None
             }
@@ -71,28 +103,9 @@ pub fn spawn_worker(
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
                 WorkerCmd::ConnectAndRefresh => {
-                    if db.is_none() {
-                        match DbClient::connect(&config.database_url).await {
-                            Ok(client) => {
-                                let _ = evt_tx.send(WorkerEvent::DbStatus {
-                                    connected: true,
-                                    detail: "Connected".to_string(),
-                                });
-                                db = Some(client);
-                            }
-                            Err(err) => {
-                                let _ = evt_tx.send(WorkerEvent::DbStatus {
-                                    connected: false,
-                                    detail: "Disconnected".to_string(),
-                                });
-                                let _ = evt_tx.send(WorkerEvent::Error(format!(
-                                    "DB connection failed: {err}"
-                                )));
-                                continue;
-                            }
-                        }
+                    if !ensure_connected(&mut db, &config.database_url, &evt_tx).await {
+                        continue;
                     }
-
                     if let Some(client) = &db {
                         match client.extract_schema().await {
                             Ok(schema) => {
@@ -108,16 +121,10 @@ pub fn spawn_worker(
                 }
 
                 WorkerCmd::Analyze { sql, lang } => {
-                    let Some(client) = &db else {
+                    let (Some(client), Some(ai)) = (&db, &advisor) else {
                         let _ = evt_tx.send(WorkerEvent::Error(
-                            "Database not connected. Start PostgreSQL and restart or press 's'."
-                                .to_string(),
+                            "Database or AI advisor is not ready.".into(),
                         ));
-                        continue;
-                    };
-                    let Some(ai) = &advisor else {
-                        let _ = evt_tx
-                            .send(WorkerEvent::Error("AI advisor not configured".to_string()));
                         continue;
                     };
 
@@ -131,7 +138,6 @@ pub fn spawn_worker(
                             continue;
                         }
                     };
-
                     let baseline = match client.explain_analyze(&sql).await {
                         Ok(plan) => plan,
                         Err(err) => {
@@ -141,14 +147,13 @@ pub fn spawn_worker(
                     };
 
                     match ai.analyze(&sql, &schema, &baseline, lang).await {
-                        Ok(recommendation) => {
-                            let _ = evt_tx
-                                .send(WorkerEvent::LlmStatus(recommendation.provider_used.clone()));
+                        Ok(rec) => {
+                            let _ = evt_tx.send(WorkerEvent::LlmStatus(rec.provider_used.clone()));
                             let _ =
                                 evt_tx.send(WorkerEvent::AnalysisReady(Box::new(AnalysisResult {
                                     query: sql,
                                     baseline,
-                                    recommendation,
+                                    recommendation: rec,
                                 })));
                         }
                         Err(err) => {
@@ -163,20 +168,16 @@ pub fn spawn_worker(
                     optimized_query,
                 } => {
                     let Some(client) = &db else {
-                        let _ =
-                            evt_tx.send(WorkerEvent::Error("Database not connected".to_string()));
+                        let _ = evt_tx.send(WorkerEvent::Error("Database not connected".into()));
                         continue;
                     };
-                    let validator = Validator::new(client.clone());
-                    match validator
+                    match Validator::new(client.clone())
                         .apply_and_benchmark(&sql, &indexes, optimized_query.as_deref())
                         .await
                     {
                         Ok(report) => {
                             let _ = evt_tx.send(WorkerEvent::BenchmarkReady(Box::new(report)));
-                            if let Ok(schema) = client.extract_schema().await {
-                                let _ = evt_tx.send(WorkerEvent::SchemaLoaded(schema));
-                            }
+                            refresh_schema(client, &evt_tx).await;
                         }
                         Err(err) => {
                             let _ = evt_tx.send(WorkerEvent::Error(err.to_string()));
@@ -186,17 +187,16 @@ pub fn spawn_worker(
 
                 WorkerCmd::RollbackIndexes => {
                     let Some(client) = &db else {
-                        let _ =
-                            evt_tx.send(WorkerEvent::Error("Database not connected".to_string()));
+                        let _ = evt_tx.send(WorkerEvent::Error("Database not connected".into()));
                         continue;
                     };
-                    let validator = Validator::new(client.clone());
-                    match validator.rollback_optimizer_indexes().await {
+                    match Validator::new(client.clone())
+                        .rollback_optimizer_indexes()
+                        .await
+                    {
                         Ok(dropped) => {
                             let _ = evt_tx.send(WorkerEvent::RollbackDone(dropped));
-                            if let Ok(schema) = client.extract_schema().await {
-                                let _ = evt_tx.send(WorkerEvent::SchemaLoaded(schema));
-                            }
+                            refresh_schema(client, &evt_tx).await;
                         }
                         Err(err) => {
                             let _ = evt_tx.send(WorkerEvent::Error(err.to_string()));
@@ -205,31 +205,14 @@ pub fn spawn_worker(
                 }
 
                 WorkerCmd::SeedDatabase => {
-                    if db.is_none() {
-                        match DbClient::connect(&config.database_url).await {
-                            Ok(client) => {
-                                let _ = evt_tx.send(WorkerEvent::DbStatus {
-                                    connected: true,
-                                    detail: "Connected".to_string(),
-                                });
-                                db = Some(client);
-                            }
-                            Err(err) => {
-                                let _ = evt_tx.send(WorkerEvent::Error(format!(
-                                    "DB connection failed: {err}"
-                                )));
-                                continue;
-                            }
-                        }
+                    if !ensure_connected(&mut db, &config.database_url, &evt_tx).await {
+                        continue;
                     }
-
                     if let Some(client) = &db {
                         match client.seed_ecommerce_data().await {
                             Ok(stats) => {
                                 let _ = evt_tx.send(WorkerEvent::SeedDone(stats));
-                                if let Ok(schema) = client.extract_schema().await {
-                                    let _ = evt_tx.send(WorkerEvent::SchemaLoaded(schema));
-                                }
+                                refresh_schema(client, &evt_tx).await;
                             }
                             Err(err) => {
                                 let _ = evt_tx
@@ -244,8 +227,7 @@ pub fn spawn_worker(
                     benchmark,
                     lang,
                 } => {
-                    let effective_analysis = if lang == Lang::Fa
-                        && analysis.recommendation.lang != Lang::Fa
+                    let effective = if lang == Lang::Fa && analysis.recommendation.lang != Lang::Fa
                     {
                         match (&db, &advisor) {
                             (Some(client), Some(ai)) => {
@@ -254,14 +236,14 @@ pub fn spawn_worker(
                                     .analyze(&analysis.query, &schema, &analysis.baseline, Lang::Fa)
                                     .await
                                 {
-                                    Ok(fa_rec) => AnalysisResult {
-                                        query: analysis.query.clone(),
-                                        baseline: analysis.baseline.clone(),
-                                        recommendation: fa_rec,
+                                    Ok(rec) => AnalysisResult {
+                                        query: analysis.query,
+                                        baseline: analysis.baseline,
+                                        recommendation: rec,
                                     },
                                     Err(err) => {
                                         let _ = evt_tx.send(WorkerEvent::Error(format!(
-                                            "Persian AI translation failed: {err}"
+                                            "Persian summary failed: {err}"
                                         )));
                                         continue;
                                     }
@@ -269,7 +251,7 @@ pub fn spawn_worker(
                             }
                             _ => {
                                 let _ = evt_tx.send(WorkerEvent::Error(
-                                    "DB/AI unavailable for Persian export".to_string(),
+                                    "DB/AI unavailable for Persian export".into(),
                                 ));
                                 continue;
                             }
@@ -278,30 +260,23 @@ pub fn spawn_worker(
                         *analysis
                     };
 
-                    let markdown =
-                        render_markdown_report(&effective_analysis, benchmark.as_deref(), lang);
-
-                    let dir = PathBuf::from("reports");
-                    if let Err(err) = tokio::fs::create_dir_all(&dir).await {
-                        let _ = evt_tx.send(WorkerEvent::Error(format!(
-                            "Failed to create reports/: {err}"
-                        )));
-                        continue;
-                    }
-
-                    let filename = format!(
+                    let markdown = render_markdown_report(&effective, benchmark.as_deref(), lang);
+                    let path = PathBuf::from("reports").join(format!(
                         "index-pilot-{}-{}.md",
                         Utc::now().format("%Y%m%d-%H%M%S"),
                         lang.as_code()
-                    );
-                    let path = dir.join(filename);
+                    ));
+                    if let Err(err) = tokio::fs::create_dir_all("reports").await {
+                        let _ = evt_tx
+                            .send(WorkerEvent::Error(format!("mkdir reports/ failed: {err}")));
+                        continue;
+                    }
                     match tokio::fs::write(&path, markdown).await {
                         Ok(()) => {
                             let _ = evt_tx.send(WorkerEvent::ReportExported(path));
                         }
                         Err(err) => {
-                            let _ = evt_tx
-                                .send(WorkerEvent::Error(format!("Failed to write report: {err}")));
+                            let _ = evt_tx.send(WorkerEvent::Error(format!("Write failed: {err}")));
                         }
                     }
                 }

@@ -1,10 +1,6 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use index_pilot_api::routes::{BenchmarkRequest, HealthResponse, RollbackResponse};
-use index_pilot_api::service::CoreService;
 use index_pilot_api::{AppState, build_router};
 use index_pilot_core::CoreConfig;
 use index_pilot_core::models::{
@@ -48,18 +44,15 @@ async fn send_json<T: DeserializeOwned>(
 #[tokio::test]
 #[ignore = "requires live PostgreSQL via DATABASE_URL (e.g. docker compose up -d)"]
 async fn end_to_end_api_health_seed_schema_benchmark_and_rollback() {
-    let url = std::env::var("DATABASE_URL")
+    let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/index_pilot".to_string());
-    let env = HashMap::from([("DATABASE_URL", url.as_str())]);
-    let cfg = CoreConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_string()))
-        .expect("valid CoreConfig");
+    let cfg = CoreConfig {
+        database_url,
+        ..Default::default()
+    };
 
-    let service = Arc::new(CoreService::from_config(&cfg).expect("CoreService"));
-    let router = build_router(
-        AppState::new(service),
-        &["http://localhost:5173".to_string()],
-    )
-    .expect("build_router");
+    let state = AppState::from_config(&cfg).expect("AppState");
+    let router = build_router(state, &["http://localhost:5173".to_string()]).expect("build_router");
 
     let health: HealthResponse = send_json(&router, Method::GET, "/api/v1/health", None).await;
     assert_eq!(health.status, "ok");
@@ -86,20 +79,13 @@ async fn end_to_end_api_health_seed_schema_benchmark_and_rollback() {
 
     let report: BenchmarkReport =
         send_json(&router, Method::POST, "/api/v1/benchmark", Some(bench_req)).await;
-    assert!(
-        report.after.execution_time_ms <= report.before.execution_time_ms,
-        "expected after <= before, got before={}ms after={}ms",
-        report.before.execution_time_ms,
-        report.after.execution_time_ms
-    );
+    assert!(report.after.execution_time_ms <= report.before.execution_time_ms);
     assert!(
         report
             .after
             .scan_types
             .iter()
-            .any(|s| s.contains("Index") || s.contains("Bitmap")),
-        "expected index/bitmap scan after applying index, got {:?}",
-        report.after.scan_types
+            .any(|s| s.contains("Index") || s.contains("Bitmap"))
     );
 
     let rollback: RollbackResponse =

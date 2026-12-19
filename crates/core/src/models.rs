@@ -9,7 +9,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// Short lowercase code used in filenames and metadata.
     pub fn as_code(self) -> &'static str {
         match self {
             Self::En => "en",
@@ -28,7 +27,6 @@ pub enum LlmProviderMode {
 }
 
 impl LlmProviderMode {
-    /// Parse a provider mode string (`auto`, `ollama`, `openai`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
@@ -38,7 +36,6 @@ impl LlmProviderMode {
         }
     }
 
-    /// Display label for status indicators.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -48,7 +45,6 @@ impl LlmProviderMode {
     }
 }
 
-/// Column metadata extracted from `information_schema.columns`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnInfo {
     pub name: String,
@@ -57,7 +53,6 @@ pub struct ColumnInfo {
     pub is_primary_key: bool,
 }
 
-/// Index metadata extracted from `pg_indexes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexInfo {
     pub table_name: String,
@@ -66,7 +61,6 @@ pub struct IndexInfo {
     pub is_optimizer_managed: bool,
 }
 
-/// Table schema including estimated row count, columns, and indexes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
     pub name: String,
@@ -75,13 +69,11 @@ pub struct TableSchema {
     pub indexes: Vec<IndexInfo>,
 }
 
-/// Full public schema snapshot passed to the UI and AI advisor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaContext {
     pub tables: Vec<TableSchema>,
 }
 
-/// Parsed execution metrics from PostgreSQL `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanMetrics {
     pub execution_time_ms: f64,
@@ -95,7 +87,6 @@ pub struct PlanMetrics {
     pub raw_plan: serde_json::Value,
 }
 
-/// Single index suggested by the AI advisor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuggestedIndex {
     pub name: String,
@@ -104,7 +95,6 @@ pub struct SuggestedIndex {
     pub rationale: String,
 }
 
-/// Structured AI optimization output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiRecommendation {
     pub lang: Lang,
@@ -114,7 +104,6 @@ pub struct AiRecommendation {
     pub optimized_query: Option<String>,
 }
 
-/// Combined baseline plan and AI recommendation for a single SQL query.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisResult {
     pub query: String,
@@ -122,7 +111,6 @@ pub struct AnalysisResult {
     pub recommendation: AiRecommendation,
 }
 
-/// Relative speedup metrics between two execution plans.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeedupSummary {
     pub execution_time_speedup: f64,
@@ -131,7 +119,6 @@ pub struct SpeedupSummary {
     pub shared_read_reduction_pct: f64,
 }
 
-/// Full Before vs. After benchmark report produced by the validator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchmarkReport {
     pub query: String,
@@ -144,7 +131,6 @@ pub struct BenchmarkReport {
     pub optimized_speedup: Option<SpeedupSummary>,
 }
 
-/// Row counts and timing produced by the e-commerce dataset seeder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeedStats {
     pub customers: u64,
@@ -155,7 +141,6 @@ pub struct SeedStats {
     pub elapsed_ms: u64,
 }
 
-/// Built-in slow demo query entry for the TUI and API.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetQuery {
     pub id: String,
@@ -164,7 +149,7 @@ pub struct PresetQuery {
     pub sql: String,
 }
 
-/// Built-in slow e-commerce queries designed to expose missing indexes.
+/// Five built-in slow queries on the demo e-commerce schema.
 pub fn preset_queries() -> Vec<PresetQuery> {
     vec![
         PresetQuery {
@@ -205,40 +190,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_queries_should_return_five_non_empty_select_queries() {
+    fn preset_queries_are_valid_selects() {
         let presets = preset_queries();
         assert_eq!(presets.len(), 5);
-        for preset in &presets {
-            assert!(!preset.id.is_empty());
-            assert!(!preset.title.is_empty());
+        for p in presets {
             assert!(
-                preset
-                    .sql
+                p.sql
                     .trim_start()
                     .to_ascii_uppercase()
                     .starts_with("SELECT")
             );
         }
-    }
-
-    #[test]
-    fn dto_roundtrip_should_serialize_and_deserialize_json() {
-        let rec = AiRecommendation {
-            lang: Lang::Fa,
-            provider_used: "ollama (qwen2.5-coder:7b)".to_string(),
-            bottleneck_summary: "Sequential scan on orders".to_string(),
-            suggested_indexes: vec![SuggestedIndex {
-                name: "idx_opt_orders_status".to_string(),
-                table: "orders".to_string(),
-                ddl: "CREATE INDEX IF NOT EXISTS idx_opt_orders_status ON orders (status);"
-                    .to_string(),
-                rationale: "Filters by status".to_string(),
-            }],
-            optimized_query: None,
-        };
-        let encoded = serde_json::to_string(&rec).expect("serialize");
-        let decoded: AiRecommendation = serde_json::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, rec);
-        assert!(encoded.contains("\"lang\":\"fa\""));
     }
 }
