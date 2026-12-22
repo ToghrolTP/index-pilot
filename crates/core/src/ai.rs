@@ -22,6 +22,66 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn format_http_error(raw_body: &str) -> String {
+    if let Ok(json) = serde_json::from_str::<Value>(raw_body) {
+        let top_msg = json.pointer("/error/message").and_then(Value::as_str);
+        let raw_meta = json.pointer("/error/metadata/raw").and_then(Value::as_str);
+        if let Some(meta) = raw_meta {
+            let detail = serde_json::from_str::<Value>(meta)
+                .ok()
+                .and_then(|v| {
+                    v.get("detail")
+                        .or_else(|| v.get("message"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| meta.to_string());
+            let combined = match top_msg {
+                Some(msg) if !msg.is_empty() && !detail.contains(msg) => format!("{msg}: {detail}"),
+                _ => detail,
+            };
+            return truncate_text(&combined, 240);
+        }
+        if let Some(msg) = top_msg {
+            return truncate_text(msg, 240);
+        }
+    }
+    truncate_text(raw_body.trim(), 240)
+}
+
+fn recommendation_response_format() -> Value {
+    json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "ai_recommendation",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bottleneck_summary", "suggested_indexes", "optimized_query"],
+                "properties": {
+                    "bottleneck_summary": { "type": "string" },
+                    "suggested_indexes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "table", "ddl", "rationale"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "table": { "type": "string" },
+                                "ddl": { "type": "string" },
+                                "rationale": { "type": "string" }
+                            }
+                        }
+                    },
+                    "optimized_query": { "type": ["string", "null"] }
+                }
+            }
+        }
+    })
+}
+
 /// Calls either a local Ollama server or an OpenAI-compatible API (with optional auto fallback).
 #[derive(Clone)]
 pub struct AiAdvisor {
@@ -149,7 +209,7 @@ impl AiAdvisor {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = truncate_text(&resp.text().await.unwrap_or_default(), 300);
+            let body = format_http_error(&resp.text().await.unwrap_or_default());
             return Err(CoreError::LlmUnavailable {
                 details: format!("Ollama HTTP {status}: {body}"),
             });
@@ -181,30 +241,49 @@ impl AiAdvisor {
             })?;
 
         let url = format!("{}/chat/completions", self.openai_api_url);
-        let payload = json!({
-            "model": self.openai_model,
-            "temperature": 0.1,
-            "response_format": { "type": "json_object" },
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": user_prompt }
-            ]
-        });
+        let send_chat = |response_format: Value| {
+            let payload = json!({
+                "model": self.openai_model,
+                "temperature": 0.1,
+                "response_format": response_format,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt }
+                ]
+            });
+            self.client.post(&url).bearer_auth(api_key).json(&payload)
+        };
 
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(api_key)
-            .json(&payload)
+        let mut resp = send_chat(recommendation_response_format())
             .send()
             .await
             .map_err(|e| CoreError::LlmUnavailable {
                 details: format!("OpenAI-compatible request failed: {e}"),
             })?;
 
+        // Fall back to json_object if a provider rejects strict json_schema.
+        if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+            let err_text = resp.text().await.unwrap_or_default();
+            let schema_unsupported = err_text.contains("json_schema")
+                || err_text.contains("response_format")
+                || err_text.contains("structured_outputs");
+            if !schema_unsupported {
+                let body = format_http_error(&err_text);
+                return Err(CoreError::LlmUnavailable {
+                    details: format!("OpenAI-compatible HTTP 400 Bad Request: {body}"),
+                });
+            }
+            resp = send_chat(json!({ "type": "json_object" }))
+                .send()
+                .await
+                .map_err(|e| CoreError::LlmUnavailable {
+                    details: format!("OpenAI-compatible request failed: {e}"),
+                })?;
+        }
+
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = truncate_text(&resp.text().await.unwrap_or_default(), 300);
+            let body = format_http_error(&resp.text().await.unwrap_or_default());
             return Err(CoreError::LlmUnavailable {
                 details: format!("OpenAI-compatible HTTP {status}: {body}"),
             });
@@ -300,7 +379,7 @@ pub fn build_prompts(
 #[derive(Deserialize)]
 struct RawAiPayload {
     bottleneck_summary: String,
-    #[serde(default)]
+    // Required so malformed responses that drop `suggested_indexes` fail instead of showing (none).
     suggested_indexes: Vec<RawSuggestedIndex>,
     #[serde(default)]
     optimized_query: Option<String>,
@@ -503,5 +582,28 @@ mod tests {
             "CREATE INDEX idx_opt_orders_status ON orders (status);"
         );
         assert!(rec.optimized_query.is_none());
+    }
+
+    #[test]
+    fn format_http_error_extracts_nested_provider_detail() {
+        let body = r#"{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"status\":400,\"detail\":\"DEGRADED function cannot be invoked\"}"}}}"#;
+        assert_eq!(
+            format_http_error(body),
+            "Provider returned error: DEGRADED function cannot be invoked"
+        );
+        assert_eq!(format_http_error("plain failure"), "plain failure");
+    }
+
+    #[test]
+    fn parse_ai_response_requires_suggested_indexes_field() {
+        let missing = r#"{"bottleneck_summary":"Seq scan','suggested_indexes':[{"}"#;
+        assert!(matches!(
+            parse_ai_response(missing, Lang::En, "openai".into()),
+            Err(CoreError::LlmParse { .. })
+        ));
+
+        let empty = r#"{"bottleneck_summary":"Already indexed","suggested_indexes":[],"optimized_query":null}"#;
+        let rec = parse_ai_response(empty, Lang::En, "openai".into()).unwrap();
+        assert!(rec.suggested_indexes.is_empty());
     }
 }
