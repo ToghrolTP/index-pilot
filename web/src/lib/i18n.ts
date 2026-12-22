@@ -1,5 +1,5 @@
 import { ApiRequestError } from './api';
-import type { Lang } from './types';
+import type { Lang, NoticeState } from './types';
 
 export const BACKEND_ERROR_CODES = [
   'unsafe_query',
@@ -280,12 +280,22 @@ export function dirForLang(lang: Lang): 'rtl' | 'ltr' {
   return lang === 'fa' ? 'rtl' : 'ltr';
 }
 
-export function formatApiError(lang: Lang, err: unknown): string {
+export function formatApiNotice(lang: Lang, err: unknown): NoticeState {
   const t = MESSAGES[lang];
   if (err instanceof ApiRequestError) {
     const label = t.errorMessages[err.code] ?? t.errorMessages.http_error;
-    return err.message ? `${label} (${err.message})` : label;
+    return err.message
+      ? { tone: 'danger', message: label, detail: err.message }
+      : { tone: 'danger', message: label };
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return `${t.errorPrefix}: ${msg}`;
+  return { tone: 'danger', message: t.errorPrefix, detail: msg };
+}
+
+export function formatApiError(lang: Lang, err: unknown): string {
+  const notice = formatApiNotice(lang, err);
+  if (!notice.detail) return notice.message;
+  return err instanceof ApiRequestError
+    ? `${notice.message} (${notice.detail})`
+    : `${notice.message}: ${notice.detail}`;
 }

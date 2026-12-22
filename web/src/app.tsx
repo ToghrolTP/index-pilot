@@ -6,7 +6,7 @@ import { Sidebar } from './components/Sidebar';
 import { SqlEditor } from './components/SqlEditor';
 import { TopBar, type ThemeChoice } from './components/TopBar';
 import { createApiClient } from './lib/api';
-import { MESSAGES, dirForLang, formatApiError } from './lib/i18n';
+import { MESSAGES, dirForLang, formatApiNotice } from './lib/i18n';
 import type {
   AnalysisResult,
   BenchmarkReport,
@@ -103,7 +103,7 @@ export const App = component$(() => {
     if (healthRes.status === 'fulfilled') {
       state.health = healthRes.value;
     } else {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, healthRes.reason) };
+      state.notice = formatApiNotice(state.lang, healthRes.reason);
     }
     if (presetsRes.status === 'fulfilled') {
       state.presets = presetsRes.value;
@@ -127,7 +127,7 @@ export const App = component$(() => {
       state.health = null;
       state.schema = null;
       if (showErrors) {
-        state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+        state.notice = formatApiNotice(state.lang, err);
       }
     }
   });
@@ -172,7 +172,7 @@ export const App = component$(() => {
     try {
       state.analysis = await api.analyze({ sql: state.sql, lang: state.lang });
     } catch (err) {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+      state.notice = formatApiNotice(state.lang, err);
     } finally {
       state.busyAction = 'idle';
     }
@@ -196,7 +196,7 @@ export const App = component$(() => {
       });
       await refreshStatus(false);
     } catch (err) {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+      state.notice = formatApiNotice(state.lang, err);
     } finally {
       state.busyAction = 'idle';
     }
@@ -218,7 +218,7 @@ export const App = component$(() => {
             : t.rollbackSuccessEmpty,
       };
     } catch (err) {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+      state.notice = formatApiNotice(state.lang, err);
     } finally {
       state.busyAction = 'idle';
     }
@@ -237,7 +237,7 @@ export const App = component$(() => {
         message: `${t.seedSuccessPrefix} (${stats.total_rows.toLocaleString()} ${t.rowsUnit}, ${stats.elapsed_ms} ms).`,
       };
     } catch (err) {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+      state.notice = formatApiNotice(state.lang, err);
     } finally {
       state.busyAction = 'idle';
     }
@@ -255,7 +255,7 @@ export const App = component$(() => {
         lang: state.lang,
       });
     } catch (err) {
-      state.notice = { tone: 'danger', message: formatApiError(state.lang, err) };
+      state.notice = formatApiNotice(state.lang, err);
     } finally {
       state.busyAction = 'idle';
     }
@@ -341,7 +341,15 @@ export const App = component$(() => {
               }`}
               role={state.notice.tone === 'danger' ? 'alert' : 'status'}
             >
-              <span>{state.notice.message}</span>
+              <span>
+                {state.notice.message}
+                {state.notice.detail && (
+                  <>
+                    {' '}
+                    <span class="ring-ltr">({state.notice.detail})</span>
+                  </>
+                )}
+              </span>
               <button
                 type="button"
                 class="ring-btn ring-btn-s"

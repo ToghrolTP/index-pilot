@@ -54,7 +54,15 @@ export const ReportModal = component$<ReportModalProps>((props) => {
             class={`ring-banner app-dialog-banner ${notice.tone === 'danger' ? 'is-error' : 'is-success'}`}
             role="status"
           >
-            <span>{notice.message}</span>
+            <span>
+              {notice.message}
+              {notice.detail && (
+                <>
+                  {' '}
+                  <span class="ring-ltr">({notice.detail})</span>
+                </>
+              )}
+            </span>
             <button type="button" class="ring-btn ring-btn-s" onClick$={() => props.onDismissNotice$()}>
               {t.dismissNotice}
             </button>

@@ -44,7 +44,6 @@ export const TopBar = component$<TopBarProps>((props) => {
             title={t.dbRefreshHint}
             onClick$={() => props.onRefreshHealth$()}
           >
-            <span class={`app-status-dot ${dbUp ? 'is-up' : ''}`} aria-hidden="true" />
             <span>
               {dbUp ? t.dbConnected : t.dbDisconnected} · <span class="ring-ltr">{t.dbLabel}</span>
             </span>

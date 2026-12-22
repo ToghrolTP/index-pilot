@@ -143,4 +143,5 @@ export interface ErrorEnvelope {
 export interface NoticeState {
   tone: 'positive' | 'danger' | 'info';
   message: string;
+  detail?: string;
 }
