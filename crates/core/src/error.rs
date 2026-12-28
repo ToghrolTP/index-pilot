@@ -27,32 +27,3 @@ pub enum CoreError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
-
-impl CoreError {
-    /// True when PostgreSQL rejected the query/DDL itself (syntax or data error: 42* / 22*).
-    pub fn is_db_query_error(&self) -> bool {
-        matches!(
-            self,
-            Self::Database(sqlx::Error::Database(err))
-                if err.code().is_some_and(|c| c.starts_with("42") || c.starts_with("22"))
-        )
-    }
-
-    /// True when PostgreSQL is unreachable, starting up, or out of connections.
-    pub fn is_db_connectivity_error(&self) -> bool {
-        match self {
-            Self::Database(
-                sqlx::Error::Io(_)
-                | sqlx::Error::PoolTimedOut
-                | sqlx::Error::PoolClosed
-                | sqlx::Error::Tls(_)
-                | sqlx::Error::Protocol(_)
-                | sqlx::Error::WorkerCrashed,
-            ) => true,
-            Self::Database(sqlx::Error::Database(err)) => err
-                .code()
-                .is_some_and(|c| c.starts_with("08") || c.starts_with("57P") || c == "53300"),
-            _ => false,
-        }
-    }
-}

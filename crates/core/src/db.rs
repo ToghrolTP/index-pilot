@@ -280,24 +280,12 @@ where
 }
 
 impl DbClient {
-    pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
     pub async fn connect(database_url: &str) -> Result<Self, CoreError> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(5))
             .connect(database_url)
             .await?;
-        Ok(Self { pool })
-    }
-
-    pub fn connect_lazy(database_url: &str) -> Result<Self, CoreError> {
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(Duration::from_secs(10))
-            .connect_lazy(database_url)?;
         Ok(Self { pool })
     }
 

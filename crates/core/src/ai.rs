@@ -9,7 +9,7 @@ use crate::CoreConfig;
 use crate::db::MAX_PG_IDENT_BYTES;
 use crate::error::CoreError;
 use crate::models::{
-    AiRecommendation, Lang, LlmProviderMode, PlanMetrics, SchemaContext, SuggestedIndex,
+    AiRecommendation, LlmProviderMode, PlanMetrics, SchemaContext, SuggestedIndex,
 };
 
 fn truncate_text(text: &str, max_chars: usize) -> String {
@@ -82,7 +82,7 @@ fn recommendation_response_format() -> Value {
     })
 }
 
-/// Calls either a local Ollama server or an OpenAI-compatible API (with optional auto fallback).
+/// Calls either a local Ollama server or an OpenAI-compatible API.
 #[derive(Clone)]
 pub struct AiAdvisor {
     mode: LlmProviderMode,
@@ -114,12 +114,8 @@ impl AiAdvisor {
 
     pub fn provider_status_label(&self) -> String {
         match self.mode {
-            LlmProviderMode::Auto if self.openai_api_key.is_some() => {
-                "auto (ollama->cloud)".to_string()
-            }
-            LlmProviderMode::Auto => "auto (ollama)".to_string(),
-            LlmProviderMode::Ollama => "ollama".to_string(),
-            LlmProviderMode::OpenAi => "openai".to_string(),
+            LlmProviderMode::Ollama => format!("ollama ({})", self.ollama_model),
+            LlmProviderMode::OpenAi => format!("openai ({})", self.openai_model),
         }
     }
 
@@ -129,56 +125,17 @@ impl AiAdvisor {
         query: &str,
         schema: &SchemaContext,
         plan: &PlanMetrics,
-        lang: Lang,
     ) -> Result<AiRecommendation, CoreError> {
-        let (system_prompt, user_prompt) = build_prompts(query, schema, plan, lang);
+        let (system_prompt, user_prompt) = build_prompts(query, schema, plan);
 
         match self.mode {
             LlmProviderMode::Ollama => {
                 let raw = self.call_ollama(&system_prompt, &user_prompt).await?;
-                parse_ai_response(&raw, lang, format!("ollama ({})", self.ollama_model))
+                parse_ai_response(&raw, format!("ollama ({})", self.ollama_model))
             }
             LlmProviderMode::OpenAi => {
                 let raw = self.call_openai(&system_prompt, &user_prompt).await?;
-                parse_ai_response(&raw, lang, format!("openai ({})", self.openai_model))
-            }
-            LlmProviderMode::Auto => {
-                let ollama_result = self
-                    .call_ollama(&system_prompt, &user_prompt)
-                    .await
-                    .and_then(|raw| {
-                        parse_ai_response(&raw, lang, format!("ollama ({})", self.ollama_model))
-                    });
-
-                if let Ok(rec) = ollama_result {
-                    return Ok(rec);
-                }
-                let ollama_err = ollama_result.unwrap_err();
-
-                if self.openai_api_key.is_none() {
-                    return Err(CoreError::LlmUnavailable {
-                        details: format!(
-                            "Ollama failed ({ollama_err}); set OPENAI_API_KEY to enable online fallback"
-                        ),
-                    });
-                }
-
-                let cloud_result = self
-                    .call_openai(&system_prompt, &user_prompt)
-                    .await
-                    .and_then(|raw| {
-                        parse_ai_response(
-                            &raw,
-                            lang,
-                            format!("openai ({})-fallback", self.openai_model),
-                        )
-                    });
-
-                cloud_result.map_err(|cloud_err| CoreError::LlmUnavailable {
-                    details: format!(
-                        "Ollama failed ({ollama_err}); online API also failed ({cloud_err})"
-                    ),
-                })
+                parse_ai_response(&raw, format!("openai ({})", self.openai_model))
             }
         }
     }
@@ -303,29 +260,16 @@ impl AiAdvisor {
     }
 }
 
-/// Build system and user prompts for English (`en`) or Persian (`fa`) output.
-pub fn build_prompts(
-    query: &str,
-    schema: &SchemaContext,
-    plan: &PlanMetrics,
-    lang: Lang,
-) -> (String, String) {
-    let language_rule = match lang {
-        Lang::En => "Write `bottleneck_summary` and `rationale` in concise English.",
-        Lang::Fa => {
-            "Write `bottleneck_summary` and `rationale` in clear Persian (Farsi). Keep SQL, `idx_opt_...` names, `ddl`, and `optimized_query` strictly in English SQL."
-        }
-    };
-
-    let system = format!(
-        "You are a PostgreSQL 16 query optimizer.\n\
+/// Build system and user prompts for PostgreSQL optimization advice.
+pub fn build_prompts(query: &str, schema: &SchemaContext, plan: &PlanMetrics) -> (String, String) {
+    let system = "You are a PostgreSQL 16 query optimizer.\n\
          Return ONLY one JSON object (no markdown fences):\n\
-         {{\"bottleneck_summary\":\"...\",\"suggested_indexes\":[{{\"name\":\"idx_opt_<table>_<cols>\",\"table\":\"table_name\",\"ddl\":\"CREATE INDEX IF NOT EXISTS idx_opt_<table>_<cols> ON <table> (<cols>);\",\"rationale\":\"...\"}}],\"optimized_query\":null}}\n\
+         {\"bottleneck_summary\":\"...\",\"suggested_indexes\":[{\"name\":\"idx_opt_<table>_<cols>\",\"table\":\"table_name\",\"ddl\":\"CREATE INDEX IF NOT EXISTS idx_opt_<table>_<cols> ON <table> (<cols>);\",\"rationale\":\"...\"}],\"optimized_query\":null}\n\
          Rules:\n\
          1. Index names must start with `idx_opt_` (lowercase snake_case).\n\
          2. Prefer 1-3 useful indexes and do not duplicate existing ones.\n\
-         3. {language_rule}"
-    );
+         3. Write `bottleneck_summary` and `rationale` in concise English."
+        .to_string();
 
     let mut schema_text = String::new();
     for table in &schema.tables {
@@ -508,11 +452,7 @@ fn align_ddl_index_name(ddl: &str, expected_name: &str, raw: &str) -> Result<Str
 }
 
 /// Parse raw JSON text returned by an LLM into a normalized `AiRecommendation`.
-pub fn parse_ai_response(
-    raw: &str,
-    lang: Lang,
-    provider_used: String,
-) -> Result<AiRecommendation, CoreError> {
+pub fn parse_ai_response(raw: &str, provider_used: String) -> Result<AiRecommendation, CoreError> {
     let payload: RawAiPayload =
         serde_json::from_str(strip_markdown_fences(raw)).map_err(|e| CoreError::LlmParse {
             raw: raw.to_string(),
@@ -540,7 +480,6 @@ pub fn parse_ai_response(
         .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("null"));
 
     Ok(AiRecommendation {
-        lang,
         provider_used,
         bottleneck_summary: payload.bottleneck_summary.trim().to_string(),
         suggested_indexes,
@@ -554,7 +493,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn build_prompts_switches_language_instruction() {
+    fn build_prompts_includes_english_instruction_and_scans() {
         let plan = PlanMetrics {
             execution_time_ms: 10.0,
             planning_time_ms: 0.2,
@@ -566,16 +505,15 @@ mod tests {
             scan_types: vec!["Seq Scan".into()],
             raw_plan: json!([]),
         };
-        let (sys_en, _) = build_prompts("SELECT 1", &SchemaContext::default(), &plan, Lang::En);
-        let (sys_fa, _) = build_prompts("SELECT 1", &SchemaContext::default(), &plan, Lang::Fa);
-        assert!(sys_en.contains("concise English"));
-        assert!(sys_fa.contains("Persian"));
+        let (sys, user) = build_prompts("SELECT 1", &SchemaContext::default(), &plan);
+        assert!(sys.contains("concise English"));
+        assert!(user.contains("Seq Scan"));
     }
 
     #[test]
     fn parse_ai_response_strips_fences_and_normalizes_prefix() {
         let raw = "```json\n{\"bottleneck_summary\":\"Seq scan\",\"suggested_indexes\":[{\"name\":\"orders_status\",\"table\":\"orders\",\"ddl\":\"CREATE INDEX orders_status ON orders (status)\",\"rationale\":\"Faster lookup\"}],\"optimized_query\":null}\n```";
-        let rec = parse_ai_response(raw, Lang::En, "ollama".into()).unwrap();
+        let rec = parse_ai_response(raw, "ollama".into()).unwrap();
         assert_eq!(rec.suggested_indexes[0].name, "idx_opt_orders_status");
         assert_eq!(
             rec.suggested_indexes[0].ddl,
@@ -598,12 +536,12 @@ mod tests {
     fn parse_ai_response_requires_suggested_indexes_field() {
         let missing = r#"{"bottleneck_summary":"Seq scan','suggested_indexes':[{"}"#;
         assert!(matches!(
-            parse_ai_response(missing, Lang::En, "openai".into()),
+            parse_ai_response(missing, "openai".into()),
             Err(CoreError::LlmParse { .. })
         ));
 
         let empty = r#"{"bottleneck_summary":"Already indexed","suggested_indexes":[],"optimized_query":null}"#;
-        let rec = parse_ai_response(empty, Lang::En, "openai".into()).unwrap();
+        let rec = parse_ai_response(empty, "openai".into()).unwrap();
         assert!(rec.suggested_indexes.is_empty());
     }
 }

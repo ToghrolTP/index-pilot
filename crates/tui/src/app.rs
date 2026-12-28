@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use index_pilot_core::models::{
-    AnalysisResult, BenchmarkReport, Lang, PresetQuery, SchemaContext, preset_queries,
+    AnalysisResult, BenchmarkReport, PresetQuery, SchemaContext, preset_queries,
 };
 use ratatui::style::Style;
 use ratatui::widgets::ListState;
@@ -45,7 +45,6 @@ impl FocusPane {
 pub enum InputMode {
     Normal,
     Insert,
-    ExportPrompt,
 }
 
 pub struct App<'a> {
@@ -241,18 +240,6 @@ impl<'a> App<'a> {
                     self.sql_editor.input(key);
                 }
             },
-            InputMode::ExportPrompt => match key.code {
-                KeyCode::Esc => self.mode = InputMode::Normal,
-                KeyCode::Char('1' | 'e' | 'E') => {
-                    self.mode = InputMode::Normal;
-                    self.send_export(Lang::En);
-                }
-                KeyCode::Char('2' | 'f' | 'F') => {
-                    self.mode = InputMode::Normal;
-                    self.send_export(Lang::Fa);
-                }
-                _ => {}
-            },
             InputMode::Normal => self.handle_normal_key(key),
         }
     }
@@ -288,7 +275,6 @@ impl<'a> App<'a> {
                 self.status_is_error = false;
                 let _ = self.cmd_tx.send(WorkerCmd::Analyze {
                     sql: self.current_sql(),
-                    lang: Lang::En,
                 });
             }
             KeyCode::Char('a') if self.busy.is_none() => {
@@ -322,7 +308,7 @@ impl<'a> App<'a> {
                 if self.analysis.is_none() {
                     self.set_status("Run an analysis ('r') before exporting.".into(), true);
                 } else if self.busy.is_none() {
-                    self.mode = InputMode::ExportPrompt;
+                    self.send_export();
                 }
             }
             _ => {}
@@ -348,20 +334,15 @@ impl<'a> App<'a> {
         }
     }
 
-    fn send_export(&mut self, lang: Lang) {
+    fn send_export(&mut self) {
         let Some(analysis) = self.analysis.clone() else {
             return;
         };
-        let label = match lang {
-            Lang::En => "Exporting English report...",
-            Lang::Fa => "Generating Persian report...",
-        };
-        self.busy = Some(label.into());
+        self.busy = Some("Exporting Markdown report...".into());
         self.status_is_error = false;
         let _ = self.cmd_tx.send(WorkerCmd::ExportReport {
             analysis: Box::new(analysis),
             benchmark: self.benchmark.clone().map(Box::new),
-            lang,
         });
     }
 }

@@ -5,7 +5,7 @@ use index_pilot_core::CoreConfig;
 use index_pilot_core::ai::AiAdvisor;
 use index_pilot_core::db::DbClient;
 use index_pilot_core::models::{
-    AnalysisResult, BenchmarkReport, Lang, SchemaContext, SeedStats, SuggestedIndex,
+    AnalysisResult, BenchmarkReport, SchemaContext, SeedStats, SuggestedIndex,
 };
 use index_pilot_core::report::render_markdown_report;
 use index_pilot_core::validator::Validator;
@@ -16,7 +16,6 @@ pub enum WorkerCmd {
     ConnectAndRefresh,
     Analyze {
         sql: String,
-        lang: Lang,
     },
     ApplyAndBenchmark {
         sql: String,
@@ -28,7 +27,6 @@ pub enum WorkerCmd {
     ExportReport {
         analysis: Box<AnalysisResult>,
         benchmark: Option<Box<BenchmarkReport>>,
-        lang: Lang,
     },
 }
 
@@ -120,7 +118,7 @@ pub fn spawn_worker(
                     }
                 }
 
-                WorkerCmd::Analyze { sql, lang } => {
+                WorkerCmd::Analyze { sql } => {
                     let (Some(client), Some(ai)) = (&db, &advisor) else {
                         let _ = evt_tx.send(WorkerEvent::Error(
                             "Database or AI advisor is not ready.".into(),
@@ -146,7 +144,7 @@ pub fn spawn_worker(
                         }
                     };
 
-                    match ai.analyze(&sql, &schema, &baseline, lang).await {
+                    match ai.analyze(&sql, &schema, &baseline).await {
                         Ok(rec) => {
                             let _ = evt_tx.send(WorkerEvent::LlmStatus(rec.provider_used.clone()));
                             let _ =
@@ -225,46 +223,11 @@ pub fn spawn_worker(
                 WorkerCmd::ExportReport {
                     analysis,
                     benchmark,
-                    lang,
                 } => {
-                    let effective = if lang == Lang::Fa && analysis.recommendation.lang != Lang::Fa
-                    {
-                        match (&db, &advisor) {
-                            (Some(client), Some(ai)) => {
-                                let schema = client.extract_schema().await.unwrap_or_default();
-                                match ai
-                                    .analyze(&analysis.query, &schema, &analysis.baseline, Lang::Fa)
-                                    .await
-                                {
-                                    Ok(rec) => AnalysisResult {
-                                        query: analysis.query,
-                                        baseline: analysis.baseline,
-                                        recommendation: rec,
-                                    },
-                                    Err(err) => {
-                                        let _ = evt_tx.send(WorkerEvent::Error(format!(
-                                            "Persian summary failed: {err}"
-                                        )));
-                                        continue;
-                                    }
-                                }
-                            }
-                            _ => {
-                                let _ = evt_tx.send(WorkerEvent::Error(
-                                    "DB/AI unavailable for Persian export".into(),
-                                ));
-                                continue;
-                            }
-                        }
-                    } else {
-                        *analysis
-                    };
-
-                    let markdown = render_markdown_report(&effective, benchmark.as_deref(), lang);
+                    let markdown = render_markdown_report(&analysis, benchmark.as_deref());
                     let path = PathBuf::from("reports").join(format!(
-                        "index-pilot-{}-{}.md",
+                        "index-pilot-{}.md",
                         Utc::now().format("%Y%m%d-%H%M%S"),
-                        lang.as_code()
                     ));
                     if let Err(err) = tokio::fs::create_dir_all("reports").await {
                         let _ = evt_tx

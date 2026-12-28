@@ -1,27 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-/// Output language for AI summaries and Markdown reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Lang {
-    En,
-    Fa,
-}
-
-impl Lang {
-    pub fn as_code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Fa => "fa",
-        }
-    }
-}
-
 /// LLM routing mode configured via `LLM_PROVIDER`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LlmProviderMode {
-    Auto,
     Ollama,
     OpenAi,
 }
@@ -29,7 +11,6 @@ pub enum LlmProviderMode {
 impl LlmProviderMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
             "ollama" => Some(Self::Ollama),
             "openai" | "cloud" => Some(Self::OpenAi),
             _ => None,
@@ -38,7 +19,6 @@ impl LlmProviderMode {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
             Self::Ollama => "ollama",
             Self::OpenAi => "openai",
         }
@@ -97,7 +77,6 @@ pub struct SuggestedIndex {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiRecommendation {
-    pub lang: Lang,
     pub provider_used: String,
     pub bottleneck_summary: String,
     pub suggested_indexes: Vec<SuggestedIndex>,

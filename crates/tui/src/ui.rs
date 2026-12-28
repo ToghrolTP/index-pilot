@@ -4,8 +4,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table,
-    Wrap,
+    Bar, BarChart, BarGroup, Block, Borders, Cell, List, ListItem, Paragraph, Row, Table, Wrap,
 };
 
 use crate::app::{App, FocusPane, InputMode};
@@ -42,10 +41,6 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App<'_>) {
     render_ai_analysis(frame, app, right[1]);
     render_metrics(frame, app, right[2]);
     render_footer(frame, app, root[1]);
-
-    if app.mode == InputMode::ExportPrompt {
-        render_export_modal(frame, area);
-    }
 }
 
 fn pane_block(title: &str, focused: bool) -> Block<'_> {
@@ -402,42 +397,6 @@ fn render_footer(frame: &mut Frame<'_>, app: &App<'_>, area: Rect) {
         Span::styled(" Quit", theme::muted()),
     ]);
     frame.render_widget(Paragraph::new(keys).style(theme::base()), rows[1]);
-}
-
-fn render_export_modal(frame: &mut Frame<'_>, area: Rect) {
-    let w = 52.min(area.width.saturating_sub(4));
-    let h = 7.min(area.height.saturating_sub(2));
-    let popup = Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
-    };
-    frame.render_widget(Clear, popup);
-    let modal = Paragraph::new(vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("  [1 / e] ", theme::bold(theme::GREEN)),
-            Span::raw("English report"),
-        ]),
-        Line::from(vec![
-            Span::styled("  [2 / f] ", theme::bold(theme::PURPLE)),
-            Span::raw("Persian (Fa) report"),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled("  [Esc] Cancel", theme::muted())),
-    ])
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme::bold(theme::YELLOW))
-            .style(Style::default().bg(theme::BG1).fg(theme::FG1))
-            .title(Span::styled(
-                " Export Markdown ",
-                theme::bold(theme::YELLOW),
-            )),
-    );
-    frame.render_widget(modal, popup);
 }
 
 #[cfg(test)]

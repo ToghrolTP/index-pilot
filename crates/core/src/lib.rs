@@ -68,7 +68,7 @@ impl Default for CoreConfig {
     fn default() -> Self {
         Self {
             database_url: "postgres://postgres:postgres@localhost:5432/index_pilot".to_string(),
-            llm_provider: LlmProviderMode::Auto,
+            llm_provider: LlmProviderMode::Ollama,
             ollama_url: "http://localhost:11434".to_string(),
             ollama_model: "qwen2.5-coder:7b".to_string(),
             openai_api_url: "https://api.openai.com/v1".to_string(),
@@ -106,7 +106,7 @@ impl CoreConfig {
         let provider_raw = env_or_default("LLM_PROVIDER", defaults.llm_provider.as_str());
         let llm_provider = LlmProviderMode::parse(&provider_raw).ok_or_else(|| {
             CoreError::Config(format!(
-                "unsupported LLM_PROVIDER '{provider_raw}' (expected auto, ollama, or openai)"
+                "unsupported LLM_PROVIDER '{provider_raw}' (expected ollama or openai)"
             ))
         })?;
 
