@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -11,6 +11,7 @@ use crate::error::CoreError;
 use crate::models::{
     AiRecommendation, LlmProviderMode, PlanMetrics, SchemaContext, SuggestedIndex,
 };
+use crate::validator::index_name_pos;
 
 fn truncate_text(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
@@ -23,11 +24,15 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 }
 
 fn format_http_error(raw_body: &str) -> String {
-    if let Ok(json) = serde_json::from_str::<Value>(raw_body) {
-        let top_msg = json.pointer("/error/message").and_then(Value::as_str);
-        let raw_meta = json.pointer("/error/metadata/raw").and_then(Value::as_str);
-        if let Some(meta) = raw_meta {
-            let detail = serde_json::from_str::<Value>(meta)
+    let Ok(json) = serde_json::from_str::<Value>(raw_body) else {
+        return truncate_text(raw_body.trim(), 240);
+    };
+    let top = json.pointer("/error/message").and_then(Value::as_str);
+    let detail = json
+        .pointer("/error/metadata/raw")
+        .and_then(Value::as_str)
+        .map(|meta| {
+            serde_json::from_str::<Value>(meta)
                 .ok()
                 .and_then(|v| {
                     v.get("detail")
@@ -35,18 +40,15 @@ fn format_http_error(raw_body: &str) -> String {
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
                 })
-                .unwrap_or_else(|| meta.to_string());
-            let combined = match top_msg {
-                Some(msg) if !msg.is_empty() && !detail.contains(msg) => format!("{msg}: {detail}"),
-                _ => detail,
-            };
-            return truncate_text(&combined, 240);
-        }
-        if let Some(msg) = top_msg {
-            return truncate_text(msg, 240);
-        }
-    }
-    truncate_text(raw_body.trim(), 240)
+                .unwrap_or_else(|| meta.to_string())
+        });
+    let combined = match (top, detail) {
+        (Some(m), Some(d)) if !m.is_empty() && !d.contains(m) => format!("{m}: {d}"),
+        (_, Some(d)) => d,
+        (Some(m), None) => m.to_string(),
+        (None, None) => raw_body.trim().to_string(),
+    };
+    truncate_text(&combined, 240)
 }
 
 fn recommendation_response_format() -> Value {
@@ -126,37 +128,25 @@ impl AiAdvisor {
         schema: &SchemaContext,
         plan: &PlanMetrics,
     ) -> Result<AiRecommendation, CoreError> {
-        let (system_prompt, user_prompt) = build_prompts(query, schema, plan);
-
-        match self.mode {
-            LlmProviderMode::Ollama => {
-                let raw = self.call_ollama(&system_prompt, &user_prompt).await?;
-                parse_ai_response(&raw, format!("ollama ({})", self.ollama_model))
-            }
-            LlmProviderMode::OpenAi => {
-                let raw = self.call_openai(&system_prompt, &user_prompt).await?;
-                parse_ai_response(&raw, format!("openai ({})", self.openai_model))
-            }
-        }
+        let (system, user) = build_prompts(query, schema, plan);
+        let raw = match self.mode {
+            LlmProviderMode::Ollama => self.call_ollama(&system, &user).await?,
+            LlmProviderMode::OpenAi => self.call_openai(&system, &user).await?,
+        };
+        parse_ai_response(&raw, self.provider_status_label())
     }
 
-    async fn call_ollama(
-        &self,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<String, CoreError> {
-        let url = format!("{}/api/generate", self.ollama_url);
+    async fn call_ollama(&self, system: &str, user: &str) -> Result<String, CoreError> {
         let payload = json!({
             "model": self.ollama_model,
-            "system": system_prompt,
-            "prompt": user_prompt,
+            "system": system,
+            "prompt": user,
             "format": "json",
             "stream": false
         });
-
         let resp = self
             .client
-            .post(&url)
+            .post(format!("{}/api/generate", self.ollama_url))
             .json(&payload)
             .send()
             .await
@@ -185,33 +175,28 @@ impl AiAdvisor {
             })
     }
 
-    async fn call_openai(
-        &self,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<String, CoreError> {
+    async fn call_openai(&self, system: &str, user: &str) -> Result<String, CoreError> {
         let api_key = self
             .openai_api_key
             .as_deref()
             .ok_or_else(|| CoreError::LlmUnavailable {
                 details: "OPENAI_API_KEY is not set".into(),
             })?;
-
         let url = format!("{}/chat/completions", self.openai_api_url);
-        let send_chat = |response_format: Value| {
+        let send = |format: Value| {
             let payload = json!({
                 "model": self.openai_model,
                 "temperature": 0.1,
-                "response_format": response_format,
+                "response_format": format,
                 "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": user_prompt }
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user }
                 ]
             });
             self.client.post(&url).bearer_auth(api_key).json(&payload)
         };
 
-        let mut resp = send_chat(recommendation_response_format())
+        let mut resp = send(recommendation_response_format())
             .send()
             .await
             .map_err(|e| CoreError::LlmUnavailable {
@@ -219,18 +204,20 @@ impl AiAdvisor {
             })?;
 
         // Fall back to json_object if a provider rejects strict json_schema.
-        if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+        if resp.status() == StatusCode::BAD_REQUEST {
             let err_text = resp.text().await.unwrap_or_default();
-            let schema_unsupported = err_text.contains("json_schema")
+            if !(err_text.contains("json_schema")
                 || err_text.contains("response_format")
-                || err_text.contains("structured_outputs");
-            if !schema_unsupported {
-                let body = format_http_error(&err_text);
+                || err_text.contains("structured_outputs"))
+            {
                 return Err(CoreError::LlmUnavailable {
-                    details: format!("OpenAI-compatible HTTP 400 Bad Request: {body}"),
+                    details: format!(
+                        "OpenAI-compatible HTTP 400 Bad Request: {}",
+                        format_http_error(&err_text)
+                    ),
                 });
             }
-            resp = send_chat(json!({ "type": "json_object" }))
+            resp = send(json!({ "type": "json_object" }))
                 .send()
                 .await
                 .map_err(|e| CoreError::LlmUnavailable {
@@ -316,14 +303,12 @@ pub fn build_prompts(query: &str, schema: &SchemaContext, plan: &PlanMetrics) ->
         plan.shared_hit_blocks,
         plan.shared_read_blocks,
     );
-
     (system, user)
 }
 
 #[derive(Deserialize)]
 struct RawAiPayload {
     bottleneck_summary: String,
-    // Required so malformed responses that drop `suggested_indexes` fail instead of showing (none).
     suggested_indexes: Vec<RawSuggestedIndex>,
     #[serde(default)]
     optimized_query: Option<String>,
@@ -338,20 +323,20 @@ struct RawSuggestedIndex {
     rationale: String,
 }
 
-fn strip_markdown_fences(raw: &str) -> &str {
+fn strip_fences(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(after) = trimmed.strip_prefix("```")
         && let Some(inner) = after.trim_end().strip_suffix("```")
     {
-        if let Some(nl) = inner.find('\n') {
-            return inner[nl + 1..].trim();
-        }
-        return inner.trim_start_matches("json").trim();
+        return inner.find('\n').map_or_else(
+            || inner.trim_start_matches("json").trim(),
+            |nl| inner[nl + 1..].trim(),
+        );
     }
     trimmed
 }
 
-fn normalize_index_name(name: &str, raw: &str) -> Result<String, CoreError> {
+fn normalize_name_and_ddl(name: &str, ddl: &str, raw: &str) -> Result<(String, String), CoreError> {
     let clean: String = name
         .trim()
         .to_ascii_lowercase()
@@ -381,80 +366,36 @@ fn normalize_index_name(name: &str, raw: &str) -> Result<String, CoreError> {
             message: format!("invalid suggested index name '{name}'"),
         });
     }
-    Ok(normalized)
-}
 
-/// Ensure the index name inside `CREATE [UNIQUE] INDEX ... ON ...` matches `expected_name`.
-fn align_ddl_index_name(ddl: &str, expected_name: &str, raw: &str) -> Result<String, CoreError> {
-    let trimmed = ddl.trim().trim_end_matches(';').trim();
-    let mut tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    let mut pos = 0;
-
-    let fail = |msg: &str| CoreError::LlmParse {
+    let mut tokens: Vec<&str> = ddl
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .collect();
+    let pos = index_name_pos(&tokens).map_err(|e| CoreError::LlmParse {
         raw: raw.to_string(),
-        message: format!("invalid DDL for '{expected_name}': {msg}"),
-    };
-
-    if tokens
-        .get(pos)
-        .is_none_or(|t| !t.eq_ignore_ascii_case("CREATE"))
-    {
-        return Err(fail("expected CREATE"));
-    }
-    pos += 1;
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("UNIQUE"))
-    {
-        pos += 1;
-    }
-    if tokens
-        .get(pos)
-        .is_none_or(|t| !t.eq_ignore_ascii_case("INDEX"))
-    {
-        return Err(fail("expected INDEX"));
-    }
-    pos += 1;
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("CONCURRENTLY"))
-    {
-        pos += 1;
-    }
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("IF"))
-    {
-        if tokens
+        message: format!("invalid DDL for '{normalized}': {e}"),
+    })?;
+    if pos >= tokens.len()
+        || tokens[pos].eq_ignore_ascii_case("ON")
+        || !tokens
             .get(pos + 1)
-            .is_none_or(|t| !t.eq_ignore_ascii_case("NOT"))
-            || tokens
-                .get(pos + 2)
-                .is_none_or(|t| !t.eq_ignore_ascii_case("EXISTS"))
-        {
-            return Err(fail("expected IF NOT EXISTS"));
-        }
-        pos += 3;
-    }
-
-    if pos >= tokens.len() || tokens[pos].eq_ignore_ascii_case("ON") {
-        return Err(fail("missing index name before ON"));
-    }
-    if tokens
-        .get(pos + 1)
-        .is_none_or(|t| !t.eq_ignore_ascii_case("ON"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("ON"))
     {
-        return Err(fail("expected ON after index name"));
+        return Err(CoreError::LlmParse {
+            raw: raw.to_string(),
+            message: format!("invalid DDL for '{normalized}': expected index name before ON"),
+        });
     }
-
-    tokens[pos] = expected_name;
-    Ok(format!("{};", tokens.join(" ")))
+    tokens[pos] = &normalized;
+    let normalized_ddl = format!("{};", tokens.join(" "));
+    Ok((normalized, normalized_ddl))
 }
 
 /// Parse raw JSON text returned by an LLM into a normalized `AiRecommendation`.
 pub fn parse_ai_response(raw: &str, provider_used: String) -> Result<AiRecommendation, CoreError> {
     let payload: RawAiPayload =
-        serde_json::from_str(strip_markdown_fences(raw)).map_err(|e| CoreError::LlmParse {
+        serde_json::from_str(strip_fences(raw)).map_err(|e| CoreError::LlmParse {
             raw: raw.to_string(),
             message: format!("invalid recommendation JSON: {e}"),
         })?;
@@ -463,8 +404,7 @@ pub fn parse_ai_response(raw: &str, provider_used: String) -> Result<AiRecommend
         .suggested_indexes
         .into_iter()
         .map(|item| {
-            let name = normalize_index_name(&item.name, raw)?;
-            let ddl = align_ddl_index_name(&item.ddl, &name, raw)?;
+            let (name, ddl) = normalize_name_and_ddl(&item.name, &item.ddl, raw)?;
             Ok(SuggestedIndex {
                 name,
                 table: item.table.trim().to_string(),
@@ -474,16 +414,14 @@ pub fn parse_ai_response(raw: &str, provider_used: String) -> Result<AiRecommend
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
 
-    let optimized_query = payload
-        .optimized_query
-        .map(|q| q.trim().to_string())
-        .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("null"));
-
     Ok(AiRecommendation {
         provider_used,
         bottleneck_summary: payload.bottleneck_summary.trim().to_string(),
         suggested_indexes,
-        optimized_query,
+        optimized_query: payload
+            .optimized_query
+            .map(|q| q.trim().to_string())
+            .filter(|q| !q.is_empty() && !q.eq_ignore_ascii_case("null")),
     })
 }
 
@@ -534,14 +472,16 @@ mod tests {
 
     #[test]
     fn parse_ai_response_requires_suggested_indexes_field() {
-        let missing = r#"{"bottleneck_summary":"Seq scan','suggested_indexes':[{"}"#;
         assert!(matches!(
-            parse_ai_response(missing, "openai".into()),
+            parse_ai_response(r#"{"bottleneck_summary":"Seq scan"}"#, "openai".into()),
             Err(CoreError::LlmParse { .. })
         ));
-
         let empty = r#"{"bottleneck_summary":"Already indexed","suggested_indexes":[],"optimized_query":null}"#;
-        let rec = parse_ai_response(empty, "openai".into()).unwrap();
-        assert!(rec.suggested_indexes.is_empty());
+        assert!(
+            parse_ai_response(empty, "openai".into())
+                .unwrap()
+                .suggested_indexes
+                .is_empty()
+        );
     }
 }

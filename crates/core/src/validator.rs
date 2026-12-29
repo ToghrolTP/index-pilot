@@ -4,43 +4,35 @@ use crate::db::{DbClient, is_valid_idx_opt_name, validate_read_only_sql};
 use crate::error::CoreError;
 use crate::models::{BenchmarkReport, PlanMetrics, SpeedupSummary, SuggestedIndex};
 
-fn unquote_ident(raw: &str) -> String {
-    raw.trim_matches('"').to_ascii_lowercase()
-}
-
-fn parse_table_name(token: &str) -> Result<String, CoreError> {
+fn parse_public_table(token: &str) -> Result<String, CoreError> {
     let base = token.split('(').next().unwrap_or(token);
-    let raw_table = if let Some((schema, table)) = base.split_once('.') {
-        if !schema.trim_matches('"').eq_ignore_ascii_case("public") {
+    let table = match base.split_once('.') {
+        Some((schema, tbl)) if schema.trim_matches('"').eq_ignore_ascii_case("public") => tbl,
+        Some(_) => {
             return Err(CoreError::InvalidIndexDdl(format!(
                 "only 'public' schema is allowed (got '{base}')"
             )));
         }
-        table
-    } else {
-        base
-    };
+        None => base,
+    }
+    .trim_matches('"');
 
-    let name = raw_table.trim_matches('"');
-    let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid {
+    if table.is_empty() || !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(CoreError::InvalidIndexDdl(format!(
             "invalid table name '{base}'"
         )));
     }
-    Ok(name.to_string())
+    Ok(table.to_string())
 }
 
-fn has_balanced_non_empty_parens(s: &str) -> bool {
+fn has_valid_columns(expr: &str) -> bool {
     let mut depth = 0i32;
-    let mut first_open = None;
-    let mut first_close = None;
-
-    for (idx, ch) in s.char_indices() {
+    let (mut open, mut close) = (None, None);
+    for (i, ch) in expr.char_indices() {
         match ch {
             '(' => {
-                if depth == 0 && first_open.is_none() {
-                    first_open = Some(idx + 1);
+                if depth == 0 && open.is_none() {
+                    open = Some(i + 1);
                 }
                 depth += 1;
             }
@@ -49,19 +41,42 @@ fn has_balanced_non_empty_parens(s: &str) -> bool {
                 if depth < 0 {
                     return false;
                 }
-                if depth == 0 && first_close.is_none() {
-                    first_close = Some(idx);
+                if depth == 0 && close.is_none() {
+                    close = Some(i);
                 }
             }
             _ => {}
         }
     }
-
-    depth == 0
-        && matches!((first_open, first_close), (Some(a), Some(b)) if !s[a..b].trim().is_empty())
+    depth == 0 && matches!((open, close), (Some(a), Some(b)) if !expr[a..b].trim().is_empty())
 }
 
-/// Check that `ddl` is a single `CREATE [UNIQUE] INDEX ... idx_opt_* ON [public.]<table> (...)`.
+/// Consume optional `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS]` prefix
+/// and return the index-name token position.
+pub(crate) fn index_name_pos(tokens: &[&str]) -> Result<usize, CoreError> {
+    let is_kw = |i: usize, kw: &str| tokens.get(i).is_some_and(|t| t.eq_ignore_ascii_case(kw));
+    let mut p = 0;
+
+    if !is_kw(p, "CREATE") {
+        return Err(CoreError::InvalidIndexDdl("expected 'CREATE'".into()));
+    }
+    p += 1 + usize::from(is_kw(p + 1, "UNIQUE"));
+    if !is_kw(p, "INDEX") {
+        return Err(CoreError::InvalidIndexDdl("expected 'INDEX'".into()));
+    }
+    p += 1 + usize::from(is_kw(p + 1, "CONCURRENTLY"));
+    if is_kw(p, "IF") {
+        if !(is_kw(p + 1, "NOT") && is_kw(p + 2, "EXISTS")) {
+            return Err(CoreError::InvalidIndexDdl(
+                "expected 'IF NOT EXISTS'".into(),
+            ));
+        }
+        p += 3;
+    }
+    Ok(p)
+}
+
+/// Ensure `ddl` is a single `CREATE [UNIQUE] INDEX ... idx_opt_* ON [public.]<table> (...)`.
 /// Returns `(index_name, table_name)`.
 pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreError> {
     let trimmed = ddl.trim();
@@ -70,7 +85,6 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
             "SQL comments are not allowed in index DDL".into(),
         ));
     }
-
     let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim();
     if body.contains(';') {
         return Err(CoreError::InvalidIndexDdl(
@@ -79,45 +93,12 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
     }
 
     let tokens: Vec<&str> = body.split_whitespace().collect();
-    let mut pos = 0;
-
-    let expect = |pos: &mut usize, kw: &str| -> Result<(), CoreError> {
-        match tokens.get(*pos) {
-            Some(tok) if tok.eq_ignore_ascii_case(kw) => {
-                *pos += 1;
-                Ok(())
-            }
-            _ => Err(CoreError::InvalidIndexDdl(format!("expected '{kw}'"))),
-        }
-    };
-
-    expect(&mut pos, "CREATE")?;
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("UNIQUE"))
-    {
-        pos += 1;
-    }
-    expect(&mut pos, "INDEX")?;
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("CONCURRENTLY"))
-    {
-        pos += 1;
-    }
-    if tokens
-        .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("IF"))
-    {
-        expect(&mut pos, "IF")?;
-        expect(&mut pos, "NOT")?;
-        expect(&mut pos, "EXISTS")?;
-    }
+    let mut pos = index_name_pos(&tokens)?;
 
     let raw_idx = tokens
         .get(pos)
         .ok_or_else(|| CoreError::InvalidIndexDdl("missing index name".into()))?;
-    let index_name = unquote_ident(raw_idx);
+    let index_name = raw_idx.trim_matches('"').to_ascii_lowercase();
     if !is_valid_idx_opt_name(&index_name) {
         return Err(CoreError::InvalidIndexDdl(format!(
             "index name '{raw_idx}' must match idx_opt_[a-z0-9_]+"
@@ -125,23 +106,27 @@ pub fn validate_optimizer_index_ddl(ddl: &str) -> Result<(String, String), CoreE
     }
     pos += 1;
 
-    expect(&mut pos, "ON")?;
-    if tokens
+    if !tokens
         .get(pos)
-        .is_some_and(|t| t.eq_ignore_ascii_case("ONLY"))
+        .is_some_and(|t| t.eq_ignore_ascii_case("ON"))
     {
-        pos += 1;
+        return Err(CoreError::InvalidIndexDdl("expected 'ON'".into()));
     }
+    pos += 1 + usize::from(
+        tokens
+            .get(pos + 1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("ONLY")),
+    );
 
-    let raw_table = tokens
-        .get(pos)
-        .ok_or_else(|| CoreError::InvalidIndexDdl("missing table name".into()))?;
-    let table_name = parse_table_name(raw_table)?;
-
-    let rest_start = body.find('(').ok_or_else(|| {
+    let table_name = parse_public_table(
+        tokens
+            .get(pos)
+            .ok_or_else(|| CoreError::InvalidIndexDdl("missing table name".into()))?,
+    )?;
+    let cols_start = body.find('(').ok_or_else(|| {
         CoreError::InvalidIndexDdl("CREATE INDEX must specify columns in parentheses".into())
     })?;
-    if !has_balanced_non_empty_parens(&body[rest_start..]) {
+    if !has_valid_columns(&body[cols_start..]) {
         return Err(CoreError::InvalidIndexDdl(
             "invalid or empty column parentheses in CREATE INDEX".into(),
         ));
@@ -182,7 +167,7 @@ pub fn compute_speedup(before: &PlanMetrics, after: &PlanMetrics) -> SpeedupSumm
     }
 }
 
-/// Applies validated `idx_opt_*` indexes, runs benchmarks, and handles clean rollback.
+/// Applies validated `idx_opt_*` indexes, runs benchmarks, and cleans up safely.
 #[derive(Debug, Clone)]
 pub struct Validator {
     db: DbClient,
@@ -231,6 +216,7 @@ impl Validator {
         let after = match run {
             Ok(plan) => plan,
             Err(err) => {
+                // Undo only indexes created by this failed benchmark run.
                 for name in &names {
                     if !pre_existing.contains(name) {
                         let _ = self.db.drop_optimizer_index(name).await;
@@ -241,7 +227,6 @@ impl Validator {
         };
 
         let speedup = compute_speedup(&before, &after);
-
         let safe_opt = optimized_query
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -249,10 +234,7 @@ impl Validator {
 
         let (after_optimized, optimized_speedup) = match &safe_opt {
             Some(opt_sql) => match self.db.explain_analyze(opt_sql).await {
-                Ok(plan) => {
-                    let s = compute_speedup(&before, &plan);
-                    (Some(plan), Some(s))
-                }
+                Ok(plan) => (Some(plan.clone()), Some(compute_speedup(&before, &plan))),
                 Err(_) => (None, None),
             },
             None => (None, None),

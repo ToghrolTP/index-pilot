@@ -1,67 +1,38 @@
-use std::fmt::Write as _;
-
 use chrono::Utc;
 
 use crate::models::{AnalysisResult, BenchmarkReport, PlanMetrics};
 
-fn write_table(out: &mut String, headers: &[&str], rows: &[(&str, Vec<String>)]) {
-    let _ = writeln!(out, "| {} |", headers.join(" | "));
+fn format_metrics_table(headers: &[&str], plans: &[&PlanMetrics]) -> String {
     let sep = headers
         .iter()
         .enumerate()
         .map(|(i, _)| if i == 0 { "---" } else { "---:" })
         .collect::<Vec<_>>()
         .join("|");
-    let _ = writeln!(out, "|{sep}|");
-    for (label, cells) in rows {
-        let _ = writeln!(out, "| {label} | {} |", cells.join(" | "));
-    }
-}
+    let row = |label: &str, f: fn(&PlanMetrics) -> String| {
+        let cells: Vec<String> = plans.iter().map(|p| f(p)).collect();
+        format!("| {label} | {} |\n", cells.join(" | "))
+    };
+    let scans = |p: &PlanMetrics| {
+        if p.scan_types.is_empty() {
+            "—".to_string()
+        } else {
+            p.scan_types.join(", ")
+        }
+    };
 
-fn metrics_rows(plans: &[&PlanMetrics]) -> Vec<(&'static str, Vec<String>)> {
-    vec![
-        (
-            "Execution Time (ms)",
-            plans
-                .iter()
-                .map(|p| format!("{:.3}", p.execution_time_ms))
-                .collect(),
-        ),
-        (
-            "Total Cost",
-            plans
-                .iter()
-                .map(|p| format!("{:.2}", p.total_cost))
-                .collect(),
-        ),
-        (
-            "Shared Hit Blocks",
-            plans
-                .iter()
-                .map(|p| p.shared_hit_blocks.to_string())
-                .collect(),
-        ),
-        (
-            "Shared Read Blocks",
-            plans
-                .iter()
-                .map(|p| p.shared_read_blocks.to_string())
-                .collect(),
-        ),
-        (
-            "Scan Types",
-            plans
-                .iter()
-                .map(|p| {
-                    if p.scan_types.is_empty() {
-                        "—".to_string()
-                    } else {
-                        p.scan_types.join(", ")
-                    }
-                })
-                .collect(),
-        ),
-    ]
+    format!(
+        "| {} |\n|{sep}|\n{}{}{}{}{}",
+        headers.join(" | "),
+        row("Execution Time (ms)", |p| format!(
+            "{:.3}",
+            p.execution_time_ms
+        )),
+        row("Total Cost", |p| format!("{:.2}", p.total_cost)),
+        row("Shared Hit Blocks", |p| p.shared_hit_blocks.to_string()),
+        row("Shared Read Blocks", |p| p.shared_read_blocks.to_string()),
+        row("Scan Types", scans),
+    )
 }
 
 /// Render an English Markdown optimization report.
@@ -70,75 +41,69 @@ pub fn render_markdown_report(
     benchmark: Option<&BenchmarkReport>,
 ) -> String {
     let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
-    let mut out = String::new();
-
-    let _ = writeln!(out, "# Index Pilot — PostgreSQL Optimization Report\n");
-    let _ = writeln!(out, "- **Generated:** {ts}");
-    let _ = writeln!(
-        out,
-        "- **AI Provider:** `{}`\n",
-        analysis.recommendation.provider_used
-    );
-    let _ = writeln!(
-        out,
-        "## Original Query\n\n```sql\n{}\n```\n",
-        analysis.query.trim()
-    );
-    let _ = writeln!(
-        out,
-        "## Bottleneck Summary\n\n{}\n",
-        analysis.recommendation.bottleneck_summary
-    );
-    let _ = writeln!(out, "## Suggested Indexes\n");
-
-    if analysis.recommendation.suggested_indexes.is_empty() {
-        let _ = writeln!(out, "_No new indexes suggested._\n");
+    let indexes = if analysis.recommendation.suggested_indexes.is_empty() {
+        "_No new indexes suggested._\n\n".to_string()
     } else {
-        for idx in &analysis.recommendation.suggested_indexes {
-            let _ = writeln!(out, "### `{}` (`{}`)\n", idx.name, idx.table);
-            let _ = writeln!(out, "```sql\n{}\n```\n", idx.ddl.trim());
-            if !idx.rationale.is_empty() {
-                let _ = writeln!(out, "{}\n", idx.rationale);
+        analysis
+            .recommendation
+            .suggested_indexes
+            .iter()
+            .map(|idx| {
+                let note = if idx.rationale.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n\n", idx.rationale)
+                };
+                format!(
+                    "### `{}` (`{}`)\n\n```sql\n{}\n```\n\n{note}",
+                    idx.name,
+                    idx.table,
+                    idx.ddl.trim()
+                )
+            })
+            .collect()
+    };
+    let rewritten = analysis
+        .recommendation
+        .optimized_query
+        .as_deref()
+        .map(|sql| format!("## Rewritten Query\n\n```sql\n{}\n```\n\n", sql.trim()))
+        .unwrap_or_default();
+
+    let metrics = match benchmark {
+        Some(b) => {
+            let mut headers = vec!["Metric", "Before", "After (Indexes)"];
+            let mut plans = vec![&b.before, &b.after];
+            if let Some(opt) = &b.after_optimized {
+                headers.push("After (Rewritten SQL)");
+                plans.push(opt);
             }
+            format!(
+                "## Before vs. After Benchmark\n\n**Speedup:** `{:.2}x` faster (`-{:.1}%` execution time, `-{:.1}%` cost, `-{:.1}%` shared reads)\n\n{}",
+                b.speedup.execution_time_speedup,
+                b.speedup.execution_time_reduction_pct,
+                b.speedup.cost_reduction_pct,
+                b.speedup.shared_read_reduction_pct,
+                format_metrics_table(&headers, &plans),
+            )
         }
-    }
+        None => format!(
+            "## Baseline Metrics\n\n{}",
+            format_metrics_table(&["Metric", "Value"], &[&analysis.baseline]),
+        ),
+    };
 
-    if let Some(opt_sql) = &analysis.recommendation.optimized_query {
-        let _ = writeln!(
-            out,
-            "## Rewritten Query\n\n```sql\n{}\n```\n",
-            opt_sql.trim()
-        );
-    }
-
-    if let Some(bench) = benchmark {
-        let _ = writeln!(out, "## Before vs. After Benchmark\n");
-        let _ = writeln!(
-            out,
-            "**Speedup:** `{:.2}x` faster (`-{:.1}%` execution time, `-{:.1}%` cost, `-{:.1}%` shared reads)\n",
-            bench.speedup.execution_time_speedup,
-            bench.speedup.execution_time_reduction_pct,
-            bench.speedup.cost_reduction_pct,
-            bench.speedup.shared_read_reduction_pct,
-        );
-
-        let mut headers = vec!["Metric", "Before", "After (Indexes)"];
-        let mut plans = vec![&bench.before, &bench.after];
-        if let Some(after_opt) = &bench.after_optimized {
-            headers.push("After (Rewritten SQL)");
-            plans.push(after_opt);
-        }
-        write_table(&mut out, &headers, &metrics_rows(&plans));
-    } else {
-        let _ = writeln!(out, "## Baseline Metrics\n");
-        write_table(
-            &mut out,
-            &["Metric", "Value"],
-            &metrics_rows(&[&analysis.baseline]),
-        );
-    }
-
-    out
+    format!(
+        "# Index Pilot — PostgreSQL Optimization Report\n\n\
+         - **Generated:** {ts}\n\
+         - **AI Provider:** `{}`\n\n\
+         ## Original Query\n\n```sql\n{}\n```\n\n\
+         ## Bottleneck Summary\n\n{}\n\n\
+         ## Suggested Indexes\n\n{indexes}{rewritten}{metrics}",
+        analysis.recommendation.provider_used,
+        analysis.query.trim(),
+        analysis.recommendation.bottleneck_summary,
+    )
 }
 
 #[cfg(test)]
@@ -195,7 +160,6 @@ mod tests {
             after_optimized: None,
             optimized_speedup: None,
         };
-
         let report = render_markdown_report(&analysis, Some(&bench));
         assert!(report.contains("# Index Pilot") && report.contains("40.00x"));
     }
